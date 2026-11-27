@@ -220,7 +220,110 @@ func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusCreated, publicCharacter(c))
+	writeJSON(w, http.StatusCreated, s.publicCharacter(c))
+}
+
+// handleCharacterDraft returns a custom character's editable fields, the same
+// shape a new draft has, for the edit form.
+func (s *Server) handleCharacterDraft(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.customCharacter(w, r)
+	if !ok {
+		return
+	}
+	var ui struct {
+		Tagline     string     `json:"tagline"`
+		Description string     `json:"description"`
+		SelectLine  string     `json:"selectLine"`
+		AccentColor string     `json:"accentColor"`
+		Stats       []charStat `json:"stats"`
+		Voice       charVoice  `json:"voice"`
+		Doll        charDoll   `json:"doll"`
+	}
+	if err := json.Unmarshal(c.UI, &ui); err != nil {
+		serverError(w, "read character", err)
+		return
+	}
+	d := charDraft{
+		Name: c.Name, Tagline: ui.Tagline, Description: ui.Description, SelectLine: ui.SelectLine,
+		AccentColor: ui.AccentColor, Persona: strings.TrimSuffix(c.Persona, memoryInstructions(c.Tools)),
+		Stats: ui.Stats, Voice: ui.Voice, Doll: ui.Doll, Discretion: character.DiscretionOf(c),
+		Tools: c.Tools, Model: character.Choice(c.Provider, c.Model),
+	}
+	d.normalize()
+	writeJSON(w, http.StatusOK, d)
+}
+
+// handleUpdateCharacter saves an edited draft over a custom character. The id
+// stays, so its chats and memory stay its own.
+func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
+	old, ok := s.customCharacter(w, r)
+	if !ok {
+		return
+	}
+	var d charDraft
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&d); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	c, err := s.buildCharacter(d)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	c.ID = old.ID
+	if err := s.roster.Update(r.Context(), c); err != nil {
+		if errors.Is(err, character.ErrInvalid) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		serverError(w, "update character", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.publicCharacter(c))
+}
+
+// handleDeleteCharacter hides a custom character. It refuses while the
+// character is in a room: the room could no longer run its turns.
+func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.customCharacter(w, r)
+	if !ok {
+		return
+	}
+	rooms, err := s.db.ListRooms(r.Context())
+	if err != nil {
+		serverError(w, "list rooms", err)
+		return
+	}
+	var in []string
+	for _, room := range rooms {
+		if slices.Contains(room.Members, c.ID) {
+			in = append(in, room.Name)
+		}
+	}
+	if len(in) > 0 {
+		http.Error(w, fmt.Sprintf("%s is in %s; delete those rooms first", c.Name, strings.Join(in, ", ")), http.StatusConflict)
+		return
+	}
+	if err := s.roster.Remove(r.Context(), c.ID); err != nil {
+		serverError(w, "delete character", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// customCharacter resolves {id} to a character made in the app, writing the
+// error response itself.
+func (s *Server) customCharacter(w http.ResponseWriter, r *http.Request) (character.Character, bool) {
+	c, ok := s.roster.Get(r.PathValue("id"))
+	if !ok {
+		http.Error(w, "unknown character", http.StatusNotFound)
+		return character.Character{}, false
+	}
+	if !s.roster.Custom(c.ID) {
+		http.Error(w, character.ErrBuiltIn.Error(), http.StatusForbidden)
+		return character.Character{}, false
+	}
+	return c, true
 }
 
 // buildCharacter checks a draft and fills in the server-owned fields.
@@ -329,7 +432,7 @@ func (s *Server) freeID(name string) string {
 	}
 	id := base
 	for n := 2; ; n++ {
-		if _, taken := s.roster.Get(id); !taken && !slices.Contains(reservedIDs, id) {
+		if !s.roster.Taken(id) && !slices.Contains(reservedIDs, id) {
 			return id
 		}
 		id = base + "-" + strconv.Itoa(n)

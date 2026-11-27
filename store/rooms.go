@@ -81,7 +81,7 @@ func (s *Store) NewRoomSession(ctx context.Context, id string) (Room, error) {
 		return Room{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	r, err := scanRoom(tx.QueryRow(ctx, `UPDATE rooms SET session = session + 1 WHERE id = $1 RETURNING `+roomCols, id))
+	r, err := scanRoom(tx.QueryRow(ctx, `UPDATE rooms SET session = session + 1 WHERE id = $1 AND deleted_at IS NULL RETURNING `+roomCols, id))
 	if err != nil {
 		return Room{}, err
 	}
@@ -125,12 +125,27 @@ func scanRoom(row pgx.Row) (Room, error) {
 
 // GetRoom returns one room, ErrNotFound when it does not exist.
 func (s *Store) GetRoom(ctx context.Context, id string) (Room, error) {
-	return scanRoom(s.pool.QueryRow(ctx, `SELECT `+roomCols+` FROM rooms WHERE id = $1`, id))
+	return scanRoom(s.pool.QueryRow(ctx, `SELECT `+roomCols+` FROM rooms WHERE id = $1 AND deleted_at IS NULL`, id))
 }
 
-// ListRooms returns every room, newest first.
+// RenameRoom changes a live room's name; the caller validates it.
+func (s *Store) RenameRoom(ctx context.Context, id, name string) (Room, error) {
+	return scanRoom(s.pool.QueryRow(ctx, `UPDATE rooms SET name = $2 WHERE id = $1 AND deleted_at IS NULL RETURNING `+roomCols, id, name))
+}
+
+// DeleteRoom hides a room. Every member keeps its copies, so the characters
+// still remember what was said there.
+func (s *Store) DeleteRoom(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE rooms SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// ListRooms returns every live room, newest first.
 func (s *Store) ListRooms(ctx context.Context) ([]Room, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+roomCols+` FROM rooms ORDER BY created_at DESC, id DESC`)
+	rows, err := s.pool.Query(ctx, `SELECT `+roomCols+` FROM rooms WHERE deleted_at IS NULL ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}

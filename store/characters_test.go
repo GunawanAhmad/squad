@@ -32,3 +32,35 @@ func TestAddCharacterRoundTripAndDuplicate(t *testing.T) {
 		t.Fatalf("spec = %s (%v)", specs[0], err)
 	}
 }
+
+func TestUpdateAndDeleteCharacter(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	if err := db.AddCharacter(ctx, "pip", json.RawMessage(`{"id":"pip","name":"Pip"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateCharacter(ctx, "pip", json.RawMessage(`{"id":"pip","name":"Pippa"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateCharacter(ctx, "nobody", json.RawMessage(`{}`)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("update unknown: %v", err)
+	}
+	if err := db.DeleteCharacter(ctx, "pip"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteCharacter(ctx, "pip"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("delete twice: %v", err)
+	}
+	specs, _ := db.Characters(ctx)
+	retired, err := db.RetiredCharacterIDs(ctx)
+	if err != nil || len(specs) != 0 || len(retired) != 1 || retired[0] != "pip" {
+		t.Fatalf("after delete: specs %s, retired %v (%v)", specs, retired, err)
+	}
+	// The id stays taken, so a new character can never inherit pip's memory.
+	if err := db.AddCharacter(ctx, "pip", json.RawMessage(`{"id":"pip"}`)); !errors.Is(err, store.ErrCharacterExists) {
+		t.Fatalf("reusing a deleted id: %v", err)
+	}
+	if err := db.UpdateCharacter(ctx, "pip", json.RawMessage(`{}`)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("update deleted: %v", err)
+	}
+}

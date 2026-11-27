@@ -9,9 +9,9 @@ import (
 // ErrCharacterExists is returned when a character id is already stored.
 var ErrCharacterExists = errors.New("character id already exists")
 
-// Characters returns the specs of characters made in the app, oldest first.
+// Characters returns the specs of live characters made in the app, oldest first.
 func (s *Store) Characters(ctx context.Context) ([]json.RawMessage, error) {
-	rows, err := s.pool.Query(ctx, `SELECT spec FROM characters ORDER BY created_at, id`)
+	rows, err := s.pool.Query(ctx, `SELECT spec FROM characters WHERE deleted_at IS NULL ORDER BY created_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -27,6 +27,25 @@ func (s *Store) Characters(ctx context.Context) ([]json.RawMessage, error) {
 	return specs, rows.Err()
 }
 
+// RetiredCharacterIDs are the ids of deleted characters. They stay taken: a new
+// character with an old id would inherit the old one's memory.
+func (s *Store) RetiredCharacterIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM characters WHERE deleted_at IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // AddCharacter stores one character's spec under its id.
 func (s *Store) AddCharacter(ctx context.Context, id string, spec json.RawMessage) error {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO characters (id, spec) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, id, spec)
@@ -37,4 +56,22 @@ func (s *Store) AddCharacter(ctx context.Context, id string, spec json.RawMessag
 		return ErrCharacterExists
 	}
 	return nil
+}
+
+// UpdateCharacter replaces a live character's spec, ErrNotFound if there is none.
+func (s *Store) UpdateCharacter(ctx context.Context, id string, spec json.RawMessage) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE characters SET spec = $2 WHERE id = $1 AND deleted_at IS NULL`, id, spec)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// DeleteCharacter hides a character. Its chats and facts stay stored, out of reach.
+func (s *Store) DeleteCharacter(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE characters SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
 }

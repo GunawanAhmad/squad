@@ -110,8 +110,20 @@ func TestConversationsAndMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[0].ID != "conv-2" {
+	if len(list) != 2 || list[0].ID != "conv-2" || list[0].Preview != "newer" {
 		t.Fatalf("list order: %+v", list)
+	}
+
+	// A room copy is the character's view of a group chat, never one of its own threads.
+	if _, err := s.CreateRoom(ctx, "office", []string{"ria", "socrates"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.ListConversations(ctx, "ria", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("room copies must not be listed: %+v", list)
 	}
 }
 
@@ -179,7 +191,7 @@ func TestSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != 7 {
-		t.Fatalf("schema version = %d, want 7", v)
+	if v != 8 {
+		t.Fatalf("schema version = %d, want 8", v)
 	}
 }

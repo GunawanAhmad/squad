@@ -74,6 +74,28 @@ func (m *memStore) NewRoomSession(_ context.Context, id string) (store.Room, err
 	return r, nil
 }
 
+func (m *memStore) RenameRoom(_ context.Context, id, name string) (store.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rooms[id]
+	if !ok {
+		return store.Room{}, store.ErrNotFound
+	}
+	r.Name = name
+	m.rooms[id] = r
+	return r, nil
+}
+
+func (m *memStore) DeleteRoom(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.rooms[id]; !ok {
+		return store.ErrNotFound
+	}
+	delete(m.rooms, id)
+	return nil
+}
+
 func (m *memStore) ListRooms(_ context.Context) ([]store.Room, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -111,7 +133,7 @@ func (m *memStore) ListConversations(_ context.Context, characterID string, limi
 	defer m.mu.Unlock()
 	var out []store.Conversation
 	for _, c := range m.convs {
-		if c.CharacterID == characterID {
+		if c.CharacterID == characterID && !strings.HasPrefix(c.ID, "room:") {
 			out = append(out, c)
 		}
 	}

@@ -1,6 +1,10 @@
 <script setup lang="ts">
-defineProps<{ options: string[] }>();
+import { computed } from 'vue';
+
+// The themed select. Options are values, or {value, label} when they differ.
+const props = defineProps<{ options: (string | { value: string; label: string })[] }>();
 const model = defineModel<string>();
+const items = computed(() => props.options.map((o) => (typeof o === 'string' ? { value: o, label: o } : o)));
 </script>
 
 <template>
@@ -9,11 +13,11 @@ const model = defineModel<string>();
     class="game-select"
   >
     <option
-      v-for="o in options"
-      :key="o"
-      :value="o"
+      v-for="o in items"
+      :key="o.value"
+      :value="o.value"
     >
-      {{ o }}
+      {{ o.label }}
     </option>
   </select>
 </template>

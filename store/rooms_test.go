@@ -173,3 +173,35 @@ func TestNewRoomSession(t *testing.T) {
 		t.Fatalf("unknown room: %v", err)
 	}
 }
+
+func TestRenameAndDeleteRoom(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	r, err := db.CreateRoom(ctx, "office", []string{"socrates", "ria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.RenameRoom(ctx, r.ID, "studio")
+	if err != nil || got.Name != "studio" || len(got.Members) != 2 {
+		t.Fatalf("rename: %+v %v", got, err)
+	}
+	if err := db.DeleteRoom(ctx, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetRoom(ctx, r.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("get deleted: %v", err)
+	}
+	if list, _ := db.ListRooms(ctx); len(list) != 0 {
+		t.Fatalf("deleted room listed: %+v", list)
+	}
+	if _, err := db.NewRoomSession(ctx, r.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("new session in deleted room: %v", err)
+	}
+	if _, err := db.RenameRoom(ctx, r.ID, "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rename deleted: %v", err)
+	}
+	// Members keep their copies: what was said there stays in their memory.
+	if _, err := db.GetConversation(ctx, r.ConversationID("ria")); err != nil {
+		t.Fatalf("member copy gone: %v", err)
+	}
+}

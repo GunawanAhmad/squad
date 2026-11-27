@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -90,6 +91,15 @@ func (s *Server) handleRoomMessages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad limit", http.StatusBadRequest)
 		return
 	}
+	// ?session=N reads an older session's transcript; the default is the current one.
+	if v := r.URL.Query().Get("session"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > room.Session {
+			http.Error(w, "bad session", http.StatusBadRequest)
+			return
+		}
+		room.Session = n
+	}
 	msgs, err := s.db.Messages(r.Context(), room.ConversationID(store.UserSpeaker), after, limit)
 	if err != nil {
 		serverError(w, "get room messages", err)
@@ -115,6 +125,44 @@ func (s *Server) handleNewRoomSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, roomJSON(room))
+}
+
+func (s *Server) handleRenameRoom(w http.ResponseWriter, r *http.Request) {
+	room, ok := s.room(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > maxRoomName {
+		http.Error(w, "bad name", http.StatusBadRequest)
+		return
+	}
+	room, err := s.db.RenameRoom(r.Context(), room.ID, name)
+	if err != nil {
+		serverError(w, "rename room", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, roomJSON(room))
+}
+
+// handleDeleteRoom hides a room; every member keeps its copies.
+func (s *Server) handleDeleteRoom(w http.ResponseWriter, r *http.Request) {
+	room, ok := s.room(w, r)
+	if !ok {
+		return
+	}
+	if err := s.db.DeleteRoom(r.Context(), room.ID); err != nil {
+		serverError(w, "delete room", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +232,6 @@ func (s *Server) room(w http.ResponseWriter, r *http.Request) (store.Room, bool)
 
 func roomJSON(room store.Room) map[string]any {
 	return map[string]any{
-		"id": room.ID, "name": room.Name, "members": room.Members, "createdAt": room.CreatedAt,
+		"id": room.ID, "name": room.Name, "members": room.Members, "session": room.Session, "createdAt": room.CreatedAt,
 	}
 }

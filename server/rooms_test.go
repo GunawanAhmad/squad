@@ -136,6 +136,19 @@ func TestRoomMessagesStream(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Messages) != 0 {
 		t.Fatalf("after new session: %+v, %v", got.Messages, err)
 	}
+	// The old session stays readable; a session that never existed is refused.
+	w = doJSON(t, h, "GET", "/api/rooms/"+room.ID+"/messages?session=0", "")
+	got.Messages = nil
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Messages) != 2 {
+		t.Fatalf("session 0: %d %+v, %v", w.Code, got.Messages, err)
+	}
+	if w := doJSON(t, h, "GET", "/api/rooms/"+room.ID+"/messages?session=2", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("future session: %d", w.Code)
+	}
+	// A member's room copy can't be written to as a 1:1 chat.
+	if w := doJSON(t, h, "POST", "/api/conversations/room:"+room.ID+":ria/messages", `{"content":"psst"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("1:1 post into a room copy: %d %s", w.Code, w.Body)
+	}
 	if w := doJSON(t, h, "POST", "/api/rooms/deadbeef/sessions", ""); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown room session: %d", w.Code)
 	}
@@ -146,5 +159,33 @@ func TestRoomMessagesStream(t *testing.T) {
 	}
 	if w := doJSON(t, h, "POST", "/api/rooms/deadbeef/messages", `{"content":"hi"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown room post: %d", w.Code)
+	}
+}
+
+func TestRenameAndDeleteRoom(t *testing.T) {
+	s, _, _ := testServer()
+	h := s.handler()
+	w := doJSON(t, h, "POST", "/api/rooms", `{"name":"office","members":["ria","claude-char"]}`)
+	var room struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &room); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"name":"  "}`, `{"name":"` + strings.Repeat("x", 61) + `"}`} {
+		if w := doJSON(t, h, "PATCH", "/api/rooms/"+room.ID, body); w.Code != http.StatusBadRequest {
+			t.Fatalf("rename %s: %d", body, w.Code)
+		}
+	}
+	w = doJSON(t, h, "PATCH", "/api/rooms/"+room.ID, `{"name":" studio "}`)
+	if err := json.Unmarshal(w.Body.Bytes(), &room); err != nil || room.Name != "studio" {
+		t.Fatalf("rename: %d %s", w.Code, w.Body)
+	}
+	if w := doJSON(t, h, "DELETE", "/api/rooms/"+room.ID, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if w := doJSON(t, h, "GET", "/api/rooms/"+room.ID+"/messages", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("deleted room still readable: %d", w.Code)
 	}
 }

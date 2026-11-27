@@ -6,6 +6,7 @@ export const USER_SPEAKER = 'me';
 export interface Character {
   id: string; name: string; model: string; models: string[] | null;
   discretion: number; // 0-10, how much the character shares about you in a room
+  custom: boolean; // made in the app: editable and deletable (characters.json ones are not)
   ui: {
     tagline: string; description: string; accentColor: string; selectLine: string;
     portrait?: Record<PortraitState, string>; // painted; characters made in the app have none
@@ -23,13 +24,19 @@ export interface CharacterDraft {
   doll: Doll;
 }
 export interface ToolCall { name: string; args: string; id?: number }
-export interface Message { role: 'user' | 'assistant'; content: string; tools?: ToolCall[] }
+// An 'error' row is a failed turn: content is the error, retry the text to resend.
+export interface Message {
+  role: 'user' | 'assistant' | 'error'; content: string; tools?: ToolCall[];
+  at?: string; speaker?: string; stopped?: boolean; retry?: string;
+}
 
-export interface Conversation { id: string; characterId: string; createdAt: string; updatedAt: string; day?: string }
+// preview is the thread's first user message.
+export interface Conversation { id: string; characterId: string; createdAt: string; updatedAt: string; day?: string; preview?: string }
 
 // A group conversation (handlers_rooms.go). Members are character ids; you are
 // always in it but never listed.
-export interface Room { id: string; name: string; members: string[]; createdAt: string }
+// session is the current session number; older ones (0..session-1) stay readable.
+export interface Room { id: string; name: string; members: string[]; session: number; createdAt: string }
 
 // One row from GET /api/conversations/{id}/messages.
 export interface StoredMessage {

@@ -1,51 +1,73 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { api } from './api';
 import { play, settings, unlock } from './audio';
+import { readable } from './color';
+import { askNotify, daily, startDaily } from './daily';
+import { errorToast } from './ui';
+import AboutScreen from './components/AboutScreen.vue';
+import AppDialog from './components/AppDialog.vue';
+import AppDialogs from './components/AppDialogs.vue';
 import CharacterPortrait from './components/CharacterPortrait.vue';
 import ChatScreen from './components/ChatScreen.vue';
 import HomeScreen from './components/HomeScreen.vue';
+import AppIcon from './components/AppIcon.vue';
 import MemoryScreen from './components/MemoryScreen.vue';
+import NewCharacterForm from './components/NewCharacterForm.vue';
+import NewRoomForm from './components/NewRoomForm.vue';
 import RoomScreen from './components/RoomScreen.vue';
 import type { Character, Room } from './types';
 
-type Screen = 'home' | 'chat' | 'memory' | 'room';
+type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about';
 const screen = ref<Screen>('home');
 const chars = ref<Character[]>([]);
+const rooms = ref<Room[]>([]);
 const current = ref<Character | null>(null);
 const currentRoom = ref<Room | null>(null);
-const rooms = ref<Room[]>([]);
-let beforeMemory: Screen = 'home';
+const memoryId = ref('');
+const charDialog = ref<InstanceType<typeof AppDialog>>();
+const roomDialog = ref<InstanceType<typeof AppDialog>>();
+
+// Accents become text on a dark background; fix unreadable ones once, here.
+const withAccent = (c: Character): Character => ({ ...c, ui: { ...c.ui, accentColor: readable(c.ui.accentColor) } });
+
+const roomMembers = (r: Room) =>
+  r.members.map((id) => chars.value.find((c) => c.id === id)).filter((c): c is Character => !!c);
 
 onMounted(async () => {
   // Browsers only allow audio after a user gesture; the first one anywhere unlocks it.
   window.addEventListener('pointerdown', unlock, { once: true });
   window.addEventListener('keydown', unlock, { once: true });
-  chars.value = await api<Character[]>('/api/characters');
+  try {
+    chars.value = (await api<Character[]>('/api/characters')).map(withAccent);
+  } catch (err) {
+    errorToast(err);
+  }
   try {
     rooms.value = await api<Room[]>('/api/rooms');
   } catch {
-    // The rail still works without the rooms list; a reload retries it.
+    // Characters still work without the rooms list; a reload retries it.
   }
+  const assistant = chars.value.find((c) => c.id === 'assistant');
+  if (assistant) startDaily(() => pick(assistant));
 });
 
-function openRoom(r: Room) {
+function go(next: Screen) {
   play(screen.value === 'home' ? 'lock' : 'tick');
-  if (!rooms.value.some((x) => x.id === r.id)) rooms.value.unshift(r);
-  currentRoom.value = r;
-  screen.value = 'room';
+  screen.value = next;
 }
 
 function pick(c: Character) {
   if (screen.value === 'chat' && current.value?.id === c.id) return;
-  play(screen.value === 'home' ? 'lock' : 'tick');
   current.value = c;
-  screen.value = 'chat';
+  go('chat');
 }
 
-function created(c: Character) {
-  chars.value.push(c);
-  pick(c);
+function openRoom(r: Room) {
+  if (screen.value === 'room' && currentRoom.value?.id === r.id) return;
+  if (!rooms.value.some((x) => x.id === r.id)) rooms.value.unshift(r);
+  currentRoom.value = r;
+  go('room');
 }
 
 function home() {
@@ -53,95 +75,225 @@ function home() {
   screen.value = 'home';
 }
 
-function toggleMemory() {
-  if (screen.value === 'memory') return void (screen.value = beforeMemory);
-  beforeMemory = screen.value;
-  screen.value = 'memory';
+// Memory opens on whoever you're talking to; otherwise the last one viewed.
+function openMemory(id?: string) {
+  memoryId.value = id ?? (screen.value === 'chat' ? current.value?.id : undefined) ?? (memoryId.value || chars.value[0]?.id || '');
+  go('memory');
 }
+
+function newCharacter() {
+  charDialog.value?.open(); // the form stays mounted, so closing keeps a half-made draft
+}
+
+function created(c: Character) {
+  charDialog.value?.close();
+  const fixed = withAccent(c);
+  chars.value.push(fixed);
+  pick(fixed);
+}
+
+function characterUpdated(c: Character) {
+  const fixed = withAccent(c);
+  chars.value = chars.value.map((x) => (x.id === c.id ? fixed : x));
+  if (current.value?.id === c.id) current.value = fixed;
+}
+
+function characterDeleted(id: string) {
+  chars.value = chars.value.filter((x) => x.id !== id);
+  home();
+}
+
+function roomCreated(r: Room) {
+  roomDialog.value?.close();
+  openRoom(r);
+}
+
+function roomUpdated(r: Room) {
+  rooms.value = rooms.value.map((x) => (x.id === r.id ? r : x));
+  if (currentRoom.value?.id === r.id) currentRoom.value = r;
+}
+
+function roomDeleted(id: string) {
+  rooms.value = rooms.value.filter((x) => x.id !== id);
+  home();
+}
+
+const notifyLabel = computed(() => ({
+  unsupported: 'Not supported in this browser',
+  default: '',
+  granted: 'On',
+  denied: 'Blocked in browser settings',
+})[daily.permission]);
 </script>
 
 <template>
-  <div
-    class="shell"
-    :class="{ 'has-rail': screen !== 'home' }"
-  >
+  <div class="shell">
     <nav
-      v-if="screen !== 'home'"
-      class="rail"
-      aria-label="Characters"
+      class="sidebar"
+      aria-label="Characters and rooms"
     >
-      <button
-        class="rail-btn"
-        aria-label="All characters"
-        title="All characters"
-        @click="home"
-      >
-        <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        ><rect
-          x="3"
-          y="3"
-          width="7"
-          height="7"
-          rx="1.5"
-        /><rect
-          x="14"
-          y="3"
-          width="7"
-          height="7"
-          rx="1.5"
-        /><rect
-          x="3"
-          y="14"
-          width="7"
-          height="7"
-          rx="1.5"
-        /><rect
-          x="14"
-          y="14"
-          width="7"
-          height="7"
-          rx="1.5"
-        /></svg>
-      </button>
-      <span class="rail-sep" />
-      <button
-        v-for="c in chars"
-        :key="c.id"
-        class="rail-avatar"
-        :aria-label="c.name"
-        :title="c.name"
-        :aria-current="screen === 'chat' && current?.id === c.id"
-        :style="{ '--accent': c.ui.accentColor }"
-        @click="pick(c)"
-      >
-        <CharacterPortrait
-          :character="c"
-          class="mini"
-        />
-      </button>
-      <template v-if="rooms.length">
-        <span class="rail-sep" />
+      <div class="side-scroll">
+        <button
+          type="button"
+          class="side-item"
+          :aria-current="screen === 'home' ? 'page' : undefined"
+          @click="home"
+        >
+          <span class="side-icon"><AppIcon name="grid" /></span>
+          <span class="side-label">All characters</span>
+        </button>
+
+        <h2 class="side-heading">
+          Characters
+        </h2>
+        <button
+          v-for="c in chars"
+          :key="c.id"
+          type="button"
+          class="side-item"
+          :aria-label="c.name + (c.id === 'assistant' && daily.unread ? `, ${daily.unread} new` : '')"
+          :title="`${c.name}: ${c.ui.tagline}`"
+          :aria-current="screen === 'chat' && current?.id === c.id ? 'page' : undefined"
+          :style="{ '--accent': c.ui.accentColor }"
+          @click="pick(c)"
+        >
+          <span class="side-avatar"><CharacterPortrait
+            :character="c"
+            class="mini"
+          /></span>
+          <span class="side-label">
+            <span class="side-name">{{ c.name }}</span>
+            <span class="side-sub">{{ c.ui.tagline }}</span>
+          </span>
+          <span
+            v-if="c.id === 'assistant' && daily.unread"
+            class="badge"
+            aria-hidden="true"
+          >{{ daily.unread }}</span>
+        </button>
+        <button
+          type="button"
+          class="side-item quiet"
+          title="New character"
+          aria-label="New character"
+          @click="newCharacter"
+        >
+          <span class="side-icon"><AppIcon name="plus" /></span>
+          <span class="side-label">New character</span>
+        </button>
+
+        <h2 class="side-heading">
+          Rooms
+        </h2>
         <button
           v-for="r in rooms"
           :key="r.id"
-          class="rail-room"
-          :aria-label="r.name"
-          :title="r.name"
-          :aria-current="screen === 'room' && currentRoom?.id === r.id"
+          type="button"
+          class="side-item"
+          :aria-label="`${r.name} (room)`"
+          :title="`${r.name}: ${roomMembers(r).map((m) => m.name).join(', ')}`"
+          :aria-current="screen === 'room' && currentRoom?.id === r.id ? 'page' : undefined"
           @click="openRoom(r)"
         >
-          {{ r.name.slice(0, 2) }}
+          <span class="side-avatar room">
+            <span
+              v-for="m in roomMembers(r).slice(0, 2)"
+              :key="m.id"
+              :style="{ '--accent': m.ui.accentColor }"
+            ><CharacterPortrait
+              :character="m"
+              class="mini"
+            /></span>
+          </span>
+          <span class="side-label">
+            <span class="side-name">{{ r.name }}</span>
+            <span class="side-sub">{{ roomMembers(r).map((m) => m.name).join(', ') }}</span>
+          </span>
         </button>
-      </template>
+        <button
+          type="button"
+          class="side-item quiet"
+          title="New room"
+          aria-label="New room"
+          @click="roomDialog?.open()"
+        >
+          <span class="side-icon"><AppIcon name="plus" /></span>
+          <span class="side-label">New room</span>
+        </button>
+      </div>
+
+      <div class="side-foot">
+        <button
+          type="button"
+          class="side-item"
+          title="About me"
+          aria-label="About me"
+          :aria-current="screen === 'about' ? 'page' : undefined"
+          @click="go('about')"
+        >
+          <span class="side-icon"><AppIcon name="user" /></span>
+          <span class="side-label">About me</span>
+        </button>
+        <button
+          type="button"
+          class="side-item"
+          title="Memory: what each character knows"
+          aria-label="Memory"
+          :aria-current="screen === 'memory' ? 'page' : undefined"
+          @click="openMemory()"
+        >
+          <span class="side-icon"><AppIcon name="memory" /></span>
+          <span class="side-label">Memory</span>
+        </button>
+        <button
+          type="button"
+          class="side-item"
+          popovertarget="settings-pop"
+          title="Sound and notifications"
+          aria-label="Sound and notifications"
+        >
+          <span class="side-icon"><AppIcon :name="settings.muted ? 'mute' : 'sound'" /></span>
+          <span class="side-label">Sound & alerts</span>
+        </button>
+      </div>
     </nav>
+
+    <div
+      id="settings-pop"
+      popover
+      class="popover stack"
+    >
+      <label class="check"><input
+        v-model="settings.muted"
+        type="checkbox"
+      > Mute sounds</label>
+      <label class="field">
+        <span class="label">Volume</span>
+        <input
+          v-model.number="settings.volume"
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          :disabled="settings.muted"
+        >
+      </label>
+      <div class="field">
+        <span class="label">Desktop notifications</span>
+        <span
+          v-if="notifyLabel"
+          class="muted"
+        >{{ notifyLabel }}</span>
+        <button
+          v-else
+          type="button"
+          class="btn"
+          @click="askNotify"
+        >
+          <AppIcon name="bell" /> Turn on for reminders
+        </button>
+      </div>
+    </div>
 
     <Transition
       name="screen"
@@ -153,88 +305,56 @@ function toggleMemory() {
         :rooms="rooms"
         @pick="pick"
         @open-room="openRoom"
-        @created="created"
+        @new-character="newCharacter"
+        @new-room="roomDialog?.open()"
       />
       <ChatScreen
         v-else-if="screen === 'chat' && current"
         :key="current.id"
         :character="current"
-        @back="home"
+        :chars="chars"
+        @memory="openMemory"
+        @updated="characterUpdated"
+        @deleted="characterDeleted"
       />
       <RoomScreen
         v-else-if="screen === 'room' && currentRoom"
         :key="currentRoom.id"
         :room="currentRoom"
         :chars="chars"
-        @back="home"
+        @updated="roomUpdated"
+        @deleted="roomDeleted"
+        @pick="pick"
       />
       <MemoryScreen
-        v-else-if="screen === 'memory'"
-        @back="toggleMemory"
+        v-else-if="screen === 'memory' && memoryId"
+        :key="'memory'"
+        :chars="chars"
+        :character-id="memoryId"
+        @pick="memoryId = $event"
       />
+      <AboutScreen v-else-if="screen === 'about'" />
     </Transition>
 
-    <div class="tools">
-      <button
-        class="rail-btn"
-        :aria-pressed="screen === 'memory'"
-        aria-label="Memory"
-        title="Memory"
-        @click="toggleMemory"
-      >
-        <svg
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        ><path d="M2 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z" /><path d="M22 4h-7a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h8z" /></svg>
-      </button>
-      <details class="settings">
-        <summary
-          class="rail-btn"
-          aria-label="Sound settings"
-          title="Sound"
-        >
-          <svg
-            width="22"
-            height="22"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          ><path d="M11 5 6 9H2v6h4l5 4z" /><path
-            v-if="!settings.muted"
-            d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"
-          /><path
-            v-else
-            d="m16 9 6 6M22 9l-6 6"
-          /></svg>
-        </summary>
-        <div class="settings-pop">
-          <label><input
-            v-model="settings.muted"
-            type="checkbox"
-          > Mute</label>
-          <label>Volume
-            <input
-              v-model.number="settings.volume"
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
-              :disabled="settings.muted"
-            >
-          </label>
-        </div>
-      </details>
-    </div>
+    <AppDialog
+      ref="charDialog"
+      title="New character"
+      wide
+    >
+      <NewCharacterForm
+        :chars="chars"
+        @saved="created"
+      />
+    </AppDialog>
+    <AppDialog
+      ref="roomDialog"
+      title="New room"
+    >
+      <NewRoomForm
+        :chars="chars"
+        @created="roomCreated"
+      />
+    </AppDialog>
+    <AppDialogs />
   </div>
 </template>

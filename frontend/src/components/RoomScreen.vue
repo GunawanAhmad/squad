@@ -1,35 +1,38 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { api } from '../api';
 import { blip, play } from '../audio';
 import { readNDJSON } from '../ndjson';
+import { useStickyScroll } from '../scroll';
+import { ask, errorToast } from '../ui';
+import CharacterPortrait from './CharacterPortrait.vue';
 import ChatMessage from './ChatMessage.vue';
 import GameButton from './GameButton.vue';
+import AppIcon from './AppIcon.vue';
+import RoomSheet from './RoomSheet.vue';
 import type { Character, Message, PortraitState, Room, StoredMessage } from '../types';
 
 const props = defineProps<{ room: Room; chars: Character[] }>();
-const emit = defineEmits<{ back: [] }>();
+const emit = defineEmits<{ updated: [Room]; deleted: [id: string]; pick: [Character] }>();
 
-// A room message is a normal chat message that remembers who said it.
-interface RoomMessage extends Message { speaker?: string }
-
-const messages = ref<RoomMessage[]>([]);
+const messages = ref<Message[]>([]);
 const input = ref('');
 const busy = ref(false);
 const ready = ref(false);
+const viewing = ref<number | null>(null); // a past session being read, null for the current one
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const logEl = ref<HTMLElement | null>(null);
+const sheet = ref<InstanceType<typeof RoomSheet>>();
 let controller: AbortController | null = null;
 
+const { unseen, onScroll, toBottom } = useStickyScroll(logEl, messages);
+
 const members = computed(() =>
-  props.room.members
-    .map((id) => props.chars.find((c) => c.id === id))
-    .filter((c): c is Character => Boolean(c)),
+  props.room.members.map((id) => props.chars.find((c) => c.id === id)).filter((c): c is Character => Boolean(c)),
 );
-const accent = computed(() => members.value[0]?.ui.accentColor ?? '#8b7bff');
-// One fallback for user rows and for a character that left characters.json.
+// One fallback for user rows and for a character that is no longer listed.
 const fallbackChar = computed<Character>(() => members.value[0] ?? props.chars[0]!);
-const subtitle = computed(() => members.value.map((c) => c.name).join(' · '));
+const canSend = computed(() => ready.value && viewing.value === null);
 
 function charFor(id?: string): Character | undefined {
   return props.chars.find((c) => c.id === id);
@@ -37,41 +40,55 @@ function charFor(id?: string): Character | undefined {
 
 function stateFor(i: number): PortraitState {
   if (!busy.value || i !== messages.value.length - 1) return 'idle';
-  return messages.value[i].content ? 'talking' : 'thinking';
+  return messages.value[i]!.content ? 'talking' : 'thinking';
 }
 
-watch(messages, () => { if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight; }, { deep: true, flush: 'post' });
+// Who answers next, as the server decides it: everyone @mentioned, in order;
+// otherwise the last character who spoke; in a new room, the first member.
+const nextUp = computed(() => {
+  const text = input.value.toLowerCase();
+  const mentioned = members.value
+    .map((c) => ({ c, at: Math.min(...[c.name, c.id].map((n) => text.indexOf('@' + n.toLowerCase())).map((i) => (i < 0 ? Infinity : i))) }))
+    .filter((m) => m.at !== Infinity)
+    .sort((a, b) => a.at - b.at)
+    .map((m) => m.c.name);
+  if (mentioned.length) return mentioned;
+  const last = [...messages.value].reverse().find((m) => m.role === 'assistant' && m.speaker)?.speaker;
+  const who = charFor(last) ?? members.value[0];
+  return who ? [who.name] : [];
+});
 
 async function load() {
-  const res = await api<{ messages: StoredMessage[] }>(`/api/rooms/${props.room.id}/messages`);
+  const q = viewing.value === null ? '' : `?session=${viewing.value}`;
+  const res = await api<{ messages: StoredMessage[] }>(`/api/rooms/${props.room.id}/messages${q}`);
   messages.value = res.messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
-    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content, speaker: m.speaker }));
+    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content, speaker: m.speaker, at: m.createdAt }));
+  void nextTick(toBottom);
 }
 
 onMounted(async () => {
-  window.addEventListener('keydown', onKey);
   try {
     await load();
   } catch (err) {
-    messages.value.push({ role: 'assistant', content: '⚠️ ' + (err as Error).message });
+    errorToast(err);
   } finally {
     ready.value = true;
-    nextTick(() => inputEl.value?.focus());
+    void nextTick(() => inputEl.value?.focus());
   }
 });
-onUnmounted(() => {
-  window.removeEventListener('keydown', onKey);
+onUnmounted(() => controller?.abort());
+
+async function view(session: number | null) {
+  if (session === props.room.session) session = null;
   controller?.abort();
-});
-
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') back();
-}
-
-function back() {
-  play('back');
-  emit('back');
+  busy.value = false;
+  viewing.value = session;
+  try {
+    await load();
+  } catch (err) {
+    errorToast(err);
+  }
 }
 
 function resize() {
@@ -79,12 +96,6 @@ function resize() {
   if (!el) return;
   el.style.height = '';
   el.style.height = el.scrollHeight - el.clientHeight + el.offsetHeight + 'px';
-}
-
-function onEnter(e: KeyboardEvent) {
-  if (e.shiftKey || e.isComposing) return;
-  e.preventDefault();
-  send();
 }
 
 // "@" picker: the "@word" just before the caret, if any. The server matches
@@ -102,7 +113,7 @@ function updateMention() {
   if (!el) return;
   const before = input.value.slice(0, el.selectionStart);
   const m = /(^|\s)@([^\s@]*)$/.exec(before);
-  mention.value = m ? { start: before.length - m[2].length - 1, query: m[2] } : null;
+  mention.value = m ? { start: before.length - m[2]!.length - 1, query: m[2]! } : null;
   active.value = 0;
 }
 
@@ -113,13 +124,14 @@ function pick(c: Character) {
   const caret = mention.value.start + text.length;
   input.value = input.value.slice(0, mention.value.start) + text + input.value.slice(el.selectionStart);
   mention.value = null;
-  nextTick(() => {
+  void nextTick(() => {
     el.focus();
     el.setSelectionRange(caret, caret);
     resize();
   });
 }
 
+// Escape closes the picker and nothing else: it never leaves the room.
 function onKeydown(e: KeyboardEvent) {
   const n = matches.value.length;
   if (n && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -129,25 +141,39 @@ function onKeydown(e: KeyboardEvent) {
     e.preventDefault();
     pick(matches.value[active.value]!);
   } else if (n && e.key === 'Escape') {
-    e.stopPropagation(); // close the picker, don't leave the room
+    e.stopPropagation();
     mention.value = null;
-  } else if (e.key === 'Enter') {
-    onEnter(e);
+  } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    void send();
   }
 }
 
-async function send() {
-  const text = input.value.trim();
-  if (!text || busy.value || !ready.value) return;
-  input.value = '';
-  if (inputEl.value) inputEl.value.style.height = '';
+function retry(i: number) {
+  const text = messages.value[i]?.retry;
+  if (!text || busy.value) return;
+  const before = messages.value[i - 1];
+  const dropUser = before?.role === 'user' && before.content === text;
+  messages.value.splice(dropUser ? i - 1 : i, dropUser ? 2 : 1);
+  void send(text);
+}
 
-  // The user may clear or leave mid-stream, so keep this list.
+async function send(again?: string) {
+  const text = (again ?? input.value).trim();
+  if (!text || busy.value || !canSend.value) return;
+  if (again === undefined) {
+    input.value = '';
+    if (inputEl.value) inputEl.value.style.height = '';
+  }
+
+  // The user may start a new session or leave mid-stream, so keep this list.
   const list = messages.value;
-  list.push({ role: 'user', content: text });
+  list.push({ role: 'user', content: text, at: new Date().toISOString() });
   busy.value = true;
+  toBottom();
   controller = new AbortController();
-  let reply: RoomMessage | null = null;
+  let reply: Message | null = null;
+  let failed = '';
 
   try {
     const res = await fetch(`/api/rooms/${props.room.id}/messages`, {
@@ -156,11 +182,11 @@ async function send() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: text }),
     });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
 
     for await (const e of readNDJSON(res)) {
       if (e.type === 'speaker') {
-        list.push({ role: 'assistant', content: '', tools: [], speaker: e.name });
+        list.push({ role: 'assistant', content: '', tools: [], speaker: e.name, at: new Date().toISOString() });
         reply = list.at(-1)!; // the reactive proxy, so streamed edits re-render
       } else if (e.type === 'text') {
         if (!reply) { // a model that never announced itself still gets a bubble
@@ -179,94 +205,140 @@ async function send() {
     play('arrive');
   } catch (err) {
     const e = err as Error;
-    if (e.name !== 'AbortError') {
-      const last = list.at(-1);
-      if (last?.role === 'assistant' && last.speaker) {
-        last.content += (last.content ? '\n\n' : '') + '⚠️ ' + e.message;
-      } else {
-        list.push({ role: 'assistant', content: '⚠️ ' + e.message, speaker: fallbackChar.value.id });
-      }
+    if (e.name === 'AbortError') {
+      if (reply) reply.stopped = true;
+    } else {
+      failed = e.message;
     }
   } finally {
     // A speaker event with no text (a failed turn) leaves an empty bubble.
     // After a new session the list is stale: don't bring it back.
-    if (messages.value === list) messages.value = list.filter((m) => m.role === 'user' || m.content || m.tools?.length);
-    busy.value = false;
+    if (messages.value === list) {
+      const kept = list.filter((m) => m.role !== 'assistant' || m.content || m.tools?.length || m.stopped);
+      if (failed) kept.push({ role: 'error', content: failed, retry: text });
+      messages.value = kept;
+      busy.value = false;
+    }
   }
 }
 
 async function newSession() {
-  if (!confirm(`Start a new session in ${props.room.name}? Past messages stay in each character's memory.`)) return;
+  const ok = await ask({
+    title: `Start a new session in ${props.room.name}?`,
+    body: 'The transcript starts empty. Everything said so far stays in each member\'s memory, and you can reread it from the room\'s Sessions.',
+    confirm: 'New session',
+  });
+  if (!ok) return;
   controller?.abort();
   busy.value = false;
   try {
-    await api(`/api/rooms/${props.room.id}/sessions`, { method: 'POST' });
+    const room = await api<Room>(`/api/rooms/${props.room.id}/sessions`, { method: 'POST' });
+    emit('updated', room);
+    viewing.value = null;
     messages.value = [];
   } catch (err) {
-    messages.value.push({ role: 'assistant', content: '⚠️ ' + (err as Error).message, speaker: fallbackChar.value.id });
+    errorToast(err);
   }
 }
 </script>
 
 <template>
-  <section
-    class="chat-screen room-screen"
-    :style="{ '--accent': accent }"
-  >
+  <section class="chat-screen room-screen">
     <main>
-      <header>
+      <header class="screen-head">
+        <span class="head-stack">
+          <span
+            v-for="m in members.slice(0, 3)"
+            :key="m.id"
+            class="head-avatar"
+            :style="{ '--accent': m.ui.accentColor }"
+          ><CharacterPortrait
+            :character="m"
+            class="mini"
+          /></span>
+        </span>
         <div class="who">
-          <h1>{{ room.name }}</h1>
-          <p>{{ subtitle }}</p>
+          <h1 class="page-title">
+            {{ room.name }}
+          </h1>
+          <p>{{ members.map((m) => m.name).join(' · ') }}</p>
         </div>
-        <GameButton
-          class="icon"
-          aria-label="New session"
-          title="New session"
-          @click="newSession"
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            aria-hidden="true"
-          ><path d="M12 5v14M5 12h14" /></svg>
+        <GameButton @click="newSession">
+          <AppIcon name="plus" /> <span class="hide-narrow">New session</span>
         </GameButton>
         <GameButton
           class="icon"
-          aria-label="Back"
-          title="Back"
-          @click="back"
+          :aria-label="`About ${room.name}: members, sessions, settings`"
+          title="Members, sessions, settings"
+          @click="sheet?.open()"
         >
-          ◀
+          <AppIcon name="info" />
         </GameButton>
       </header>
 
       <div
+        v-if="viewing !== null"
+        class="banner"
+      >
+        <span>Session {{ viewing + 1 }} of {{ room.session + 1 }}. Past sessions are read-only.</span>
+        <GameButton @click="view(null)">
+          Back to the current session
+        </GameButton>
+      </div>
+
+      <div
         id="log"
         ref="logEl"
+        role="log"
+        aria-label="Room conversation"
+        :aria-busy="busy"
+        @scroll="onScroll"
       >
-        <p
+        <div
           v-if="!messages.length"
           class="empty"
         >
-          {{ ready ? 'Say something, or type @ to pick who should answer.' : 'Loading…' }}
-        </p>
+          <p class="muted">
+            {{ !ready ? 'Loading…' : viewing !== null ? 'Nothing was said in this session.' : 'Say something, or type @ to pick who should answer.' }}
+          </p>
+        </div>
         <ChatMessage
           v-for="(m, i) in messages"
           :key="i"
           :message="m"
           :character="charFor(m.speaker) ?? fallbackChar"
-          :show-name="m.role === 'assistant' && messages[i - 1]?.speaker !== m.speaker"
+          :show-name="m.role === 'assistant' && (messages[i - 1]?.speaker !== m.speaker || messages[i - 1]?.role !== 'assistant')"
           :state="stateFor(i)"
+          :style="m.role === 'assistant' ? { '--accent': (charFor(m.speaker) ?? fallbackChar).ui.accentColor } : undefined"
+          @retry="retry(i)"
         />
       </div>
+      <button
+        v-if="unseen"
+        type="button"
+        class="new-pill"
+        @click="toBottom"
+      >
+        <AppIcon
+          name="arrowDown"
+          :size="14"
+        /> New messages
+      </button>
 
-      <form @submit.prevent="send">
+      <p
+        v-if="canSend && nextUp.length && !busy"
+        class="next-up"
+        aria-live="polite"
+      >
+        <AppIcon
+          name="arrowRight"
+          :size="14"
+        /> {{ nextUp.join(', then ') }} will reply
+      </p>
+      <form
+        class="composer"
+        @submit.prevent="send()"
+      >
         <ul
           v-if="matches.length"
           id="mention-list"
@@ -292,37 +364,49 @@ async function newSession() {
           ref="inputEl"
           v-model="input"
           rows="1"
-          :placeholder="ready ? 'Message the room…' : 'Loading…'"
+          :placeholder="!ready ? 'Loading…' : viewing !== null ? 'Go back to the current session to chat' : 'Message the room… (@ to mention)'"
           aria-label="Message the room"
           aria-controls="mention-list"
           :aria-expanded="matches.length > 0"
           :aria-activedescendant="matches.length ? `mention-${matches[active]?.id}` : undefined"
-          :disabled="!ready"
+          :disabled="!canSend"
           @input="resize(); updateMention()"
           @click="updateMention"
           @keydown="onKeydown"
           @blur="mention = null"
         />
         <GameButton
+          v-if="busy"
+          type="button"
+          class="icon"
+          aria-label="Stop the replies"
+          title="Stop"
+          @click="controller?.abort()"
+        >
+          <AppIcon name="stop" />
+        </GameButton>
+        <GameButton
+          v-else
           variant="primary"
           class="icon"
           aria-label="Send"
-          title="Send"
-          :disabled="busy || !ready"
+          title="Send (Enter)"
+          :disabled="!canSend || !input.trim()"
         >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          ><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+          <AppIcon name="send" />
         </GameButton>
       </form>
     </main>
+
+    <RoomSheet
+      ref="sheet"
+      :room="room"
+      :chars="chars"
+      :viewing="viewing"
+      @renamed="emit('updated', $event)"
+      @deleted="emit('deleted', $event)"
+      @view="view"
+      @pick="emit('pick', $event)"
+    />
   </section>
 </template>

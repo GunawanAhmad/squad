@@ -77,6 +77,7 @@ type Conversation struct {
 	SummaryUpto *int64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	Preview     string // ListConversations only
 }
 
 type Message struct {
@@ -140,12 +141,16 @@ func (s *Store) GetConversation(ctx context.Context, id string) (Conversation, e
 	return scanConversation(row)
 }
 
-// ListConversations returns a character's threads, newest activity first.
+// ListConversations returns a character's own threads (never its room
+// copies), newest activity first. Preview is the thread's first user message.
 func (s *Store) ListConversations(ctx context.Context, characterID string, limit int) ([]Conversation, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, character_id, day, COALESCE(summary, ''), summary_upto, created_at, updated_at
-		FROM conversations WHERE character_id = $1
-		ORDER BY updated_at DESC, id DESC
+		SELECT c.id, c.character_id, c.day, COALESCE(c.summary, ''), c.summary_upto, c.created_at, c.updated_at,
+			COALESCE((SELECT left(m.content, 120) FROM messages m
+				WHERE m.conversation_id = c.id AND m.role = 'user' AND m.forgotten_at IS NULL
+				ORDER BY m.id LIMIT 1), '')
+		FROM conversations c WHERE c.character_id = $1 AND c.room_id IS NULL
+		ORDER BY c.updated_at DESC, c.id DESC
 		LIMIT $2`, characterID, limit)
 	if err != nil {
 		return nil, err
@@ -154,8 +159,8 @@ func (s *Store) ListConversations(ctx context.Context, characterID string, limit
 
 	var out []Conversation
 	for rows.Next() {
-		c, err := scanConversation(rows)
-		if err != nil {
+		var c Conversation
+		if err := rows.Scan(&c.ID, &c.CharacterID, &c.Day, &c.Summary, &c.SummaryUpto, &c.CreatedAt, &c.UpdatedAt, &c.Preview); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

@@ -30,6 +30,8 @@ type apiStore interface {
 	GetRoom(ctx context.Context, id string) (store.Room, error)
 	ListRooms(ctx context.Context) ([]store.Room, error)
 	NewRoomSession(ctx context.Context, id string) (store.Room, error)
+	RenameRoom(ctx context.Context, id, name string) (store.Room, error)
+	DeleteRoom(ctx context.Context, id string) error
 }
 
 var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -84,6 +86,9 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/characters", s.handleCharacters)
 	mux.HandleFunc("POST /api/characters", s.handleCreateCharacter)
 	mux.HandleFunc("POST /api/characters/draft", s.handleDraftCharacter)
+	mux.HandleFunc("GET /api/characters/{id}/draft", s.handleCharacterDraft)
+	mux.HandleFunc("PATCH /api/characters/{id}", s.handleUpdateCharacter)
+	mux.HandleFunc("DELETE /api/characters/{id}", s.handleDeleteCharacter)
 	mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	mux.HandleFunc("POST /api/conversations/import", s.handleImportConversation)
@@ -95,6 +100,8 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.handleRoomMessages)
 	mux.HandleFunc("POST /api/rooms/{id}/messages", s.handlePostRoomMessage)
 	mux.HandleFunc("POST /api/rooms/{id}/sessions", s.handleNewRoomSession)
+	mux.HandleFunc("PATCH /api/rooms/{id}", s.handleRenameRoom)
+	mux.HandleFunc("DELETE /api/rooms/{id}", s.handleDeleteRoom)
 
 	mux.HandleFunc("GET /api/assistant/tasks", s.handleListTasks)
 	mux.HandleFunc("PATCH /api/assistant/tasks/{id}", s.handlePatchTask)
@@ -125,14 +132,18 @@ func (s *Server) handleCharacters(w http.ResponseWriter, _ *http.Request) {
 	list := s.roster.All()
 	public := make([]map[string]any, 0, len(list))
 	for _, c := range list {
-		public = append(public, publicCharacter(c))
+		public = append(public, s.publicCharacter(c))
 	}
 	writeJSON(w, http.StatusOK, public)
 }
 
 // publicCharacter is what the browser sees of a character: no persona or tools.
-func publicCharacter(c character.Character) map[string]any {
-	return map[string]any{"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model), "models": c.Models, "discretion": character.DiscretionOf(c)}
+// custom marks one made in the app, which the UI may edit and delete.
+func (s *Server) publicCharacter(c character.Character) map[string]any {
+	return map[string]any{
+		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model), "models": c.Models,
+		"discretion": character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
+	}
 }
 
 type createConversationRequest struct {
@@ -256,6 +267,12 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		serverError(w, "get conversation", err)
+		return
+	}
+	// A room copy is a member's view of a group chat; writing to it 1:1 would
+	// put private words where the room's members can read them.
+	if strings.HasPrefix(conv.ID, "room:") {
+		http.Error(w, "that is a room's conversation; post to the room", http.StatusBadRequest)
 		return
 	}
 	c, ok := s.roster.Get(conv.CharacterID)
@@ -393,6 +410,9 @@ func conversationJSON(c store.Conversation) map[string]any {
 	}
 	if c.Day != nil {
 		out["day"] = c.Day.Format("2006-01-02")
+	}
+	if c.Preview != "" {
+		out["preview"] = c.Preview
 	}
 	return out
 }

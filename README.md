@@ -12,7 +12,11 @@ database that keeps every conversation.
 
 Characters are defined in `characters.json`, and you can make more from the
 home screen: describe one, pick its tools (web and its own memory only), review
-the draft, and save it to the `characters` table. Three ship today:
+the draft, and save it to the `characters` table. A character made in the app
+can be edited or deleted from its profile (the ⓘ button in its chat); the ones
+in `characters.json` change only in that file. Deleting hides the character but
+keeps its id taken, so a new character never inherits the old one's memory, and
+it is refused while the character is in a room. Three ship today:
 
 | Character | What it does | Default model |
 |---|---|---|
@@ -71,8 +75,9 @@ message. A page can't plant a "fact" about you.
 
 Every character has its own memory, made of four parts:
 
-- **`memory/profile.md`**: a file *you* write, about yourself. Every character
-  with memory reads it. Nobody else writes to it.
+- **`memory/profile.md`**: a file *you* write, about yourself, also editable on
+  the **About me** screen. Every character with memory reads it. Nobody else
+  writes to it.
 - **Facts**: short notes about you ("works night shifts", "moving to Jakarta in
   March"). A character saves them with `remember`, and the nightly close job
   adds them too (see the next section). Facts marked *core* go into every
@@ -89,7 +94,11 @@ Isolation is enforced in the store, not in the prompt: every fact and message
 query takes a character id, and there is no "all characters" query. The only
 place that crosses characters is the **Memory screen**. There, you pick a
 character to see, search, edit, or forget its facts, or to forget a whole day of
-its chats.
+its chats. "What X knows" in a character's profile opens it on that character.
+
+A character's 1:1 threads (never its room copies) are listed in its profile, so
+an old chat stays reachable after **New chat**; the Assistant lists its past
+days there, read-only.
 
 Set `"context": "none"` on a character to turn its memory off entirely: no
 profile, no facts, no retrieval, and no extraction from its chats.
@@ -130,14 +139,17 @@ unchanged; your copy (`me`) is the transcript the UI shows.
   `query_activities`, `list_tasks`, `list_reminders`): both would bypass the
   gate. `remember` and `forget` still work; `remember` can file a fact about
   you or about another member (`about`), limited to the people present.
-- **Sessions.** The + button starts a new session: an empty transcript and
-  empty copies for every member. Old sessions stay stored, so the characters
-  still remember them, as with an old 1:1 chat.
+- **Sessions.** **New session** starts an empty transcript and empty copies
+  for every member. Old sessions stay stored, so the characters still remember
+  them, as with an old 1:1 chat, and the room's profile lists them to reread.
+  Deleting a room hides it; every member keeps its copies.
 - **API.** `POST /api/rooms` with `{name, members}`, `GET /api/rooms`,
   `GET /api/rooms/{id}/messages` (the current session's transcript, each row
   with a `speaker`), `POST /api/rooms/{id}/messages` with `{content}`, which
-  streams NDJSON `speaker`/`text`/`tool`/`error` events and then `done`, and
-  `POST /api/rooms/{id}/sessions` to start a new session.
+  streams NDJSON `speaker`/`text`/`tool`/`error` events and then `done`,
+  `POST /api/rooms/{id}/sessions` to start a new session,
+  `GET /api/rooms/{id}/messages?session=N` for an older one, `PATCH
+  /api/rooms/{id}` with `{name}` and `DELETE /api/rooms/{id}`.
 
 ### The Assistant's day
 
@@ -150,8 +162,9 @@ The Assistant has one conversation per day instead of separate chats.
   chat text, so it can answer "what did I do last Tuesday?" from data.
 - **No unasked advice:** it asks and records; it gives advice only when you ask.
 
-Nothing runs on a timer. The open browser tab polls `/api/assistant/due` every
-60 s; the server decides what is due (a check-in, a reminder, a day to close)
+Nothing runs on a timer. An open browser tab polls `/api/assistant/due` every
+60 s, whichever screen it shows (unread Assistant messages get a badge); the
+server decides what is due (a check-in, a reminder, a day to close)
 and records that decision, so a missed poll, a restart, or two open tabs can't
 send a check-in twice. If no tab is open, nothing fires until one is.
 
@@ -230,7 +243,7 @@ Don't rename an `id` later: its chats and facts stay under the old one.
 | `tools/` | The tool registry and every tool. |
 | `store/` | Postgres access and numbered migrations (`store/migrations/`). |
 | `eval/` | Model evals for tool use, memory, grounding and the room share gate. These spend real API credit. |
-| `frontend/` | Vue app: character home, rooms, chat with a character rail, and the Memory screen. It builds into `web/`, which the binary embeds. |
+| `frontend/` | Vue app: a sidebar of characters and rooms, chat and room screens with profile sheets, Memory, and About me. It builds into `web/`, which the binary embeds. |
 
 ## Tests and evals
 

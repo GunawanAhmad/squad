@@ -28,7 +28,7 @@ func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character
 	}, tools.New())
 	var saved []character.Character
 	r.Save = func(_ context.Context, c character.Character) error { saved = append(saved, c); return nil }
-	return &Server{roster: r, runner: runner}, &saved
+	return &Server{roster: r, runner: runner, db: newMemStore()}, &saved
 }
 
 func TestDraftCharacterClampsModelOutput(t *testing.T) {
@@ -136,5 +136,59 @@ func TestCreateCharacterSaveFailureKeepsRosterUnchanged(t *testing.T) {
 	}
 	if _, ok := s.roster.Get("zed"); ok {
 		t.Fatal("unsaved character joined the roster")
+	}
+}
+
+func TestEditAndDeleteCustomCharacter(t *testing.T) {
+	s, _ := characterServer(t)
+	h := s.handler()
+	w := doJSON(t, h, "POST", "/api/characters", `{"name":"Mara","persona":"You are Mara.","tools":["remember"],"discretion":3,"accentColor":"#e8b44a"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+
+	// Built-ins come from characters.json and stay read-only.
+	for _, req := range [][2]string{{"GET", "/api/characters/pip/draft"}, {"PATCH", "/api/characters/pip"}, {"DELETE", "/api/characters/pip"}} {
+		if w := doJSON(t, h, req[0], req[1], `{}`); w.Code != http.StatusForbidden {
+			t.Fatalf("%s %s: %d", req[0], req[1], w.Code)
+		}
+	}
+
+	// The edit form gets the persona back without the memory paragraph the server adds.
+	w = doJSON(t, h, "GET", "/api/characters/mara/draft", "")
+	var d charDraft
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.Persona != "You are Mara." || d.Discretion != 3 || d.AccentColor != "#e8b44a" {
+		t.Fatalf("draft: %d %+v %v", w.Code, d, err)
+	}
+	d.Name, d.Discretion = "Mara II", 8
+	body, _ := json.Marshal(d)
+	if w := doJSON(t, h, "PATCH", "/api/characters/mara", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", w.Code, w.Body)
+	}
+	c, _ := s.roster.Get("mara")
+	if c.Name != "Mara II" || character.DiscretionOf(c) != 8 || !strings.HasPrefix(c.Persona, "You are Mara.\n\n") {
+		t.Fatalf("updated: %+v", c)
+	}
+
+	// A character in a room can't be deleted out from under it.
+	if _, err := s.db.CreateRoom(context.Background(), "office", []string{"mara", "pip"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := doJSON(t, h, "DELETE", "/api/characters/mara", ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "office") {
+		t.Fatalf("delete while in a room: %d %s", w.Code, w.Body)
+	}
+	rooms, _ := s.db.ListRooms(context.Background())
+	_ = s.db.DeleteRoom(context.Background(), rooms[0].ID)
+	if w := doJSON(t, h, "DELETE", "/api/characters/mara", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if _, ok := s.roster.Get("mara"); ok {
+		t.Fatal("still in the roster")
+	}
+	// The id is retired: a new Mara gets a fresh id and none of the old memory.
+	w = doJSON(t, h, "POST", "/api/characters", `{"name":"Mara","persona":"You are Mara."}`)
+	var made struct{ ID string }
+	if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil || made.ID != "mara-2" {
+		t.Fatalf("recreate: %d %s", w.Code, w.Body)
 	}
 }
