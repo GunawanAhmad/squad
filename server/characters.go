@@ -30,7 +30,7 @@ type charDraft struct {
 	Persona     string     `json:"persona"`
 	Stats       []charStat `json:"stats"` // personality only; Discretion is added from the field
 	Voice       charVoice  `json:"voice"`
-	Doll        charDoll   `json:"doll"`
+	Avatar      charAvatar `json:"avatar,omitempty"`
 	Discretion  int        `json:"discretion"`
 	Tools       []string   `json:"tools"`
 	Model       string     `json:"model"` // a picker choice: "claude/opus" or a bare opencode model
@@ -47,53 +47,27 @@ type charVoice struct {
 	BlipFrequency float64 `json:"blipFrequency"`
 }
 
-// charDoll is the look of the drawn portrait (frontend/src/paperDoll.ts).
-type charDoll struct {
-	Head       string `json:"head"`
-	Build      string `json:"build"`
-	Skin       int    `json:"skin"` // 0 palest to 5 darkest
-	Hair       string `json:"hair"`
-	HairColor  string `json:"hairColor"`
-	Eyes       string `json:"eyes"`
-	FacialHair string `json:"facialHair"`
-	Outfit     string `json:"outfit"`
-	Accessory  string `json:"accessory"`
-}
+// charAvatar is the drawn avatar: one DiceBear Notionists pick per part
+// (frontend/src/avatar.ts), e.g. "hair": "variant12". The frontend knows the
+// variants and falls back for unknown ones; the server only bounds the shape.
+type charAvatar map[string]string
 
-// dollOptions are the allowed values per trait, default first; paperDoll.ts has the same lists.
-var dollOptions = []struct {
-	name  string
-	field func(*charDoll) *string
-	opts  []string
-}{
-	{"head", func(d *charDoll) *string { return &d.Head }, []string{"human", "robot"}},
-	{"build", func(d *charDoll) *string { return &d.Build }, []string{"average", "slim", "broad"}},
-	{"hair", func(d *charDoll) *string { return &d.Hair }, []string{"short", "none", "bob", "long", "ponytail", "twintails", "curly", "spiky", "bun"}},
-	{"eyes", func(d *charDoll) *string { return &d.Eyes }, []string{"round", "sleepy", "sharp"}},
-	{"facialHair", func(d *charDoll) *string { return &d.FacialHair }, []string{"none", "stubble", "mustache", "beard"}},
-	{"outfit", func(d *charDoll) *string { return &d.Outfit }, []string{"tunic", "jacket", "robe", "armor", "hoodie"}},
-	{"accessory", func(d *charDoll) *string { return &d.Accessory }, []string{"none", "glasses", "headphones", "hat", "scarf"}},
-}
+var (
+	avatarParts = []string{"hair", "eyes", "brows", "nose", "lips", "beard", "glasses", "body", "bodyIcon", "gesture"}
+	avatarValRe = regexp.MustCompile(`^[A-Za-z0-9]{1,24}$`)
+)
 
-func (d *charDoll) normalize() {
-	for _, o := range dollOptions {
-		if f := o.field(d); !slices.Contains(o.opts, *f) {
-			*f = o.opts[0]
+func (a charAvatar) normalize() charAvatar {
+	out := charAvatar{}
+	for _, k := range avatarParts {
+		if v := a[k]; avatarValRe.MatchString(v) {
+			out[k] = v
 		}
 	}
-	d.Skin = min(max(d.Skin, 0), 5)
-	if !accentRe.MatchString(d.HairColor) {
-		d.HairColor = "#3b2a20"
+	if len(out) == 0 {
+		return nil
 	}
-}
-
-// dollPrompt lists the traits for the model, from dollOptions so the two never drift.
-func dollPrompt() string {
-	parts := []string{"skin 0 (palest) to 5 (darkest)", "hairColor #rrggbb"}
-	for _, o := range dollOptions {
-		parts = append(parts, o.name+" "+strings.Join(o.opts, "|"))
-	}
-	return "Doll (its drawn portrait; match the description): " + strings.Join(parts, "; ") + "."
+	return out
 }
 
 const (
@@ -112,7 +86,7 @@ var (
 
 const draftSystem = "You design characters for a chat app. Each character is an AI the user talks to one on one or in group rooms. You write vivid, specific characters, never generic assistants unless asked."
 
-const draftSchema = `{"name":"Pip","tagline":"one short line, under 60 characters","description":"one or two sentences for the character card","selectLine":"what the character says when picked, in its own voice","accentColor":"#rrggbb","persona":"the system prompt, written to the character: You are ...","stats":[{"label":"Wit","value":7}],"voice":{"pitch":1.0,"rate":1.0,"blipFrequency":400},"doll":{"head":"human","build":"average","skin":1,"hair":"short","hairColor":"#3b2a20","eyes":"round","facialHair":"none","outfit":"tunic","accessory":"none"},"discretion":5}`
+const draftSchema = `{"name":"Pip","tagline":"one short line, under 60 characters","description":"one or two sentences for the character card","selectLine":"what the character says when picked, in its own voice","accentColor":"#rrggbb","persona":"the system prompt, written to the character: You are ...","stats":[{"label":"Wit","value":7}],"voice":{"pitch":1.0,"rate":1.0,"blipFrequency":400},"discretion":5}`
 
 type draftRequest struct {
 	Description string   `json:"description"`
@@ -155,8 +129,7 @@ func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 		"Persona: 3-8 sentences in second person, covering who it is, how it speaks, how it helps, and how long its replies are.\n"+
 		"Stats: 3 or 4 personality traits scored 0-10; do not include Discretion.\n"+
 		"Discretion (0-10): how much it would repeat what the user told it privately in front of others.\n"+
-		"Voice: pitch 0.5-2, rate 0.5-1.5, blipFrequency 100-900 (a high, light voice has higher numbers).\n"+
-		dollPrompt(),
+		"Voice: pitch 0.5-2, rate 0.5-1.5, blipFrequency 100-900 (a high, light voice has higher numbers).",
 		desc, tools)
 	raw, _, err := runner.CallStructured(r.Context(), runner.StructuredSpec{
 		Model: model, ModelID: modelID, System: draftSystem, Prompt: prompt, Schema: draftSchema, Session: "character-draft",
@@ -235,7 +208,7 @@ func (s *Server) handleCharacterDraft(w http.ResponseWriter, r *http.Request) {
 		AccentColor string     `json:"accentColor"`
 		Stats       []charStat `json:"stats"`
 		Voice       charVoice  `json:"voice"`
-		Doll        charDoll   `json:"doll"`
+		Avatar      charAvatar `json:"avatar"`
 	}
 	if err := json.Unmarshal(c.UI, &ui); err != nil {
 		serverError(w, "read character", err)
@@ -244,7 +217,7 @@ func (s *Server) handleCharacterDraft(w http.ResponseWriter, r *http.Request) {
 	d := charDraft{
 		Name: c.Name, Tagline: ui.Tagline, Description: ui.Description, SelectLine: ui.SelectLine,
 		AccentColor: ui.AccentColor, Persona: strings.TrimSuffix(c.Persona, memoryInstructions(c.Tools)),
-		Stats: ui.Stats, Voice: ui.Voice, Doll: ui.Doll, Discretion: character.DiscretionOf(c),
+		Stats: ui.Stats, Voice: ui.Voice, Avatar: ui.Avatar, Discretion: character.DiscretionOf(c),
 		Tools: c.Tools, Model: character.Choice(c.Provider, c.Model),
 	}
 	d.normalize()
@@ -363,7 +336,7 @@ func (s *Server) buildCharacter(ctx context.Context, d charDraft) (character.Cha
 	ui, err := json.Marshal(map[string]any{
 		"tagline": d.Tagline, "description": d.Description, "selectLine": d.SelectLine, "accentColor": d.AccentColor,
 		"stats": append(d.Stats, charStat{Label: "Discretion", Value: d.Discretion}),
-		"voice": d.Voice, "doll": d.Doll,
+		"voice": d.Voice, "avatar": d.Avatar,
 	})
 	if err != nil {
 		return character.Character{}, err
@@ -466,7 +439,7 @@ func (d *charDraft) normalize() {
 	d.Voice.Pitch = clampOr(d.Voice.Pitch, 0.5, 2, 1)
 	d.Voice.Rate = clampOr(d.Voice.Rate, 0.5, 1.5, 1)
 	d.Voice.BlipFrequency = clampOr(d.Voice.BlipFrequency, 100, 900, 400)
-	d.Doll.normalize()
+	d.Avatar = d.Avatar.normalize()
 	if d.Tools == nil {
 		d.Tools = []string{}
 	}

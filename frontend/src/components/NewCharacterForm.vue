@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, useId } from 'vue';
+import { computed, onMounted, ref, useId } from 'vue';
 import { api } from '../api';
 import { readable } from '../color';
 import { discretionBand } from '../labels';
-import { dollURL, normalizeDoll } from '../paperDoll';
+import { avatarFor, avatarURL, normalizeAvatar, randomAvatar } from '../avatar';
 import { ask } from '../ui';
 import AppIcon from './AppIcon.vue';
 import AvatarEditor from './AvatarEditor.vue';
 import GameButton from './GameButton.vue';
 import GameSelect from './GameSelect.vue';
 import TabBar from './TabBar.vue';
-import type { Character, CharacterDraft, PortraitState } from '../types';
+import type { Character, CharacterDraft } from '../types';
 
 // Makes a character (describe → shape the draft → save) or, with editId,
 // edits one made in the app. Both end in the same tabbed form beside a preview.
@@ -66,24 +66,14 @@ const sameName = computed(() => {
 });
 const band = computed(() => BANDS.find((b) => (draft.value?.discretion ?? 0) <= b.max));
 
-// The preview acts out each pose in turn; a click (or reduced motion) holds it.
-const POSES: PortraitState[] = ['idle', 'talking', 'thinking'];
-const pose = ref<PortraitState>('idle');
-const paused = ref(matchMedia('(prefers-reduced-motion: reduce)').matches);
-let timer = 0;
-
 onMounted(() => {
-  timer = window.setInterval(() => {
-    if (draft.value && !paused.value) pose.value = POSES[(POSES.indexOf(pose.value) + 1) % POSES.length];
-  }, 3000);
   if (props.editId) {
     void run(async () => {
       const d = await api<CharacterDraft>(`/api/characters/${encodeURIComponent(props.editId!)}/draft`);
-      draft.value = { ...d, doll: normalizeDoll(d.doll) };
+      draft.value = { ...d, avatar: normalizeAvatar(d.avatar, avatarFor(props.editId!)) };
     });
   }
 });
-onUnmounted(() => clearInterval(timer));
 
 const has = (a: Ability) => a.tools.some((t) => draft.value!.tools.includes(t));
 const partial = (a: Ability) => has(a) && !a.tools.every((t) => draft.value!.tools.includes(t));
@@ -111,7 +101,7 @@ const generate = () => run(async () => {
     method: 'POST',
     body: JSON.stringify({ description: description.value.trim(), tools: ALL_TOOLS }),
   });
-  draft.value = { ...d, doll: normalizeDoll(d.doll) }; // the editor needs every trait set
+  draft.value = { ...d, avatar: randomAvatar() }; // the model can't see the parts; the user picks from pictures
   tab.value = 'profile';
 });
 
@@ -210,13 +200,11 @@ async function discard() {
           <button
             type="button"
             class="char-preview-art"
-            :aria-pressed="paused"
-            :title="paused ? 'Play the poses' : 'Hold this pose'"
-            aria-label="Hold the preview's pose"
-            @click="paused = !paused"
+            title="Change the look"
+            @click="tab = 'look'"
           >
             <img
-              :src="dollURL(draft.doll, pose, shownAccent)"
+              :src="avatarURL(draft.avatar, shownAccent)"
               alt="Portrait preview"
             >
           </button>
@@ -331,7 +319,7 @@ async function discard() {
             :aria-labelledby="`${id}-tab-look`"
           >
             <AvatarEditor
-              v-model="draft.doll"
+              v-model="draft.avatar"
               :accent="shownAccent"
             />
           </div>

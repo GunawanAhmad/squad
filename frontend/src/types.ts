@@ -1,5 +1,5 @@
 // Shapes of the Go API (handlers.go).
-import type { Doll } from './paperDoll';
+import type { Avatar } from './avatar';
 export type PortraitState = 'idle' | 'thinking' | 'talking';
 // The speaker id for the user in rooms and fact provenance.
 export const USER_SPEAKER = 'me';
@@ -11,8 +11,8 @@ export interface Character {
   daily: boolean; // keeps the day: daily thread, check-ins, Today panel
   ui: {
     tagline: string; description: string; accentColor: string; selectLine: string;
-    portrait?: Record<PortraitState, string>; // painted; characters made in the app have none
-    doll?: Doll; // traits for the drawn portrait used when there is no painted one
+    portrait?: Record<PortraitState, string>; // painted, for shipped characters only
+    avatar?: Avatar; // the drawn avatar used when there is no portrait
     stats: { label: string; value: number }[]; // value out of 10
     voice: { pitch: number; rate: number; blipFrequency: number };
   };
@@ -25,7 +25,7 @@ export interface CharacterDraft {
   persona: string; discretion: number; tools: string[]; model: string;
   stats: { label: string; value: number }[];
   voice: { pitch: number; rate: number; blipFrequency: number };
-  doll: Doll;
+  avatar: Avatar;
 }
 export interface ToolCall { name: string; args: string; id?: number }
 // An 'error' row is a failed turn: content is the error, retry the text to resend.

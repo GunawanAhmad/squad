@@ -9,6 +9,8 @@
     "lint:fix": "eslint . --fix"
   },
   "dependencies": {
+    "@dicebear/core": "^9.4.3",
+    "@dicebear/notionists": "^9.4.2",
     "dompurify": "^3.4.17",
     "highlight.js": "^11.12.0",
     "katex": "^0.16.47",

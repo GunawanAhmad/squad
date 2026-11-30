@@ -397,6 +397,7 @@ fieldset.group legend { padding: 0 8px 0 0; }
 
 /* Head-and-shoulders crop of the full-body portrait, for small avatars. */
 .portrait.mini { width: 100%; height: 100%; align-items: flex-start; overflow: hidden; }
+.portrait.drawn img { border-radius: var(--r-md); }
 .portrait.mini img {
   width: 100%;
   height: 100%;
@@ -407,6 +408,8 @@ fieldset.group legend { padding: 0 8px 0 0; }
   transform: scale(1.6);
   transform-origin: 50% 0;
 }
+/* A drawn avatar is already a bust: zoom gently on the face. */
+.portrait.mini.drawn img { border-radius: 0; transform: scale(1.3); transform-origin: 50% 30%; }
 
 /* The reply avatar carries the portrait states: pulse while thinking, bob while talking. */
 .avatar.thinking { animation: think 1.2s ease-in-out infinite; }
@@ -936,15 +939,8 @@ main {
   border-radius: 18px;
   background: var(--surface-deep);
 }
-.char-preview-art {
-  height: 220px;
-  padding: 8px 0 0;
-  border: 0;
-  border-radius: var(--r-md);
-  background: radial-gradient(ellipse 70% 60% at 50% 70%, color-mix(in oklab, var(--accent) 28%, transparent), transparent 75%);
-  cursor: pointer;
-}
-.char-preview-art img { width: 100%; height: 100%; object-fit: contain; }
+.char-preview-art { height: 220px; padding: 0; border: 0; background: none; cursor: pointer; }
+.char-preview-art img { width: 100%; height: 100%; object-fit: contain; border-radius: var(--r-md); }
 .char-preview-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .char-preview-greeting {
   margin: 4px 0;
@@ -1019,16 +1015,15 @@ input[role="switch"]:checked::after { background: var(--bg); transform: translat
 /* The look picker. */
 .avatar-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
 .avatar-actions { display: flex; gap: 6px; margin-left: auto; }
-.trait { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
-.trait.off { opacity: .45; }
-.trait-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.trait { display: flex; flex-direction: column; gap: 6px; }
+.trait-head { display: flex; align-items: center; justify-content: space-between; }
+.trait-opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 6px; }
 .thumb {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  width: 72px;
-  padding: 4px 4px 6px;
+  padding: 4px;
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
   background: var(--surface-deep);
@@ -1036,27 +1031,12 @@ input[role="switch"]:checked::after { background: var(--bg); transform: translat
   font-size: 11.5px;
   cursor: pointer;
 }
-.thumb img { width: 60px; height: 60px; object-fit: contain; }
-.thumb.tall img { height: 90px; }
+.thumb-img { display: block; width: 100%; overflow: hidden; border-radius: var(--r-sm); }
+.thumb-img img { display: block; width: 100%; aspect-ratio: 1; }
+.thumb-img.face img { transform: scale(2.6); transform-origin: 57% 50%; }
+.thumb-img.head img { transform: scale(1.5); transform-origin: 50% 35%; }
 .thumb:not(:disabled):hover { border-color: color-mix(in oklab, var(--accent) 50%, transparent); }
 .thumb[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 18%, transparent); color: var(--text); }
-.swatch {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 2px solid var(--border-strong);
-  border-radius: 50%;
-  background: var(--surface-deep);
-  color: var(--soft);
-  cursor: pointer;
-}
-.swatch:is([aria-pressed="true"], .on) { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent); }
-.swatch input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 50%; opacity: 0; cursor: pointer; }
-.swatch:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
-:is(.thumb, .swatch):disabled, .swatch:has(input:disabled) { cursor: not-allowed; }
 
 /* ---- Narrower screens --------------------------------------------------- */
 
@@ -1106,8 +1086,6 @@ input[role="switch"]:checked::after { background: var(--bg); transform: translat
   .char-preview { position: static; flex-direction: row; align-items: center; gap: 12px; padding: 8px 12px; }
   .char-preview .section-title, .char-preview-greeting, .char-preview .home-desc { display: none; }
   .char-preview-art { flex: none; width: 56px; height: 72px; padding: 0; }
-  .trait { grid-template-columns: minmax(0, 1fr) auto; }
-  .trait > .label { grid-column: 1 / -1; }
   .fact-list li { flex-direction: column; }
   .fact-actions { align-self: flex-end; margin-top: -6px; }
 }

@@ -15,6 +15,10 @@ From [Interface Sounds](https://kenney.nl/assets/interface-sounds) by Kenney (ww
 
 Text blips and fallback UI sounds are synthesized in the browser with the Web Audio API. The select-screen voice uses the browser's SpeechSynthesis API.
 
+## Avatars
+
+Drawn avatars for characters made in the app use the [Notionists](https://heyzoish.gumroad.com/l/notionists) design by Zoish, CC0 1.0, rendered with [DiceBear](https://www.dicebear.com) (`@dicebear/core` and `@dicebear/notionists`, code MIT) by Florian Körner.
+
 ## Fonts
 
 [Inter](https://fonts.google.com/specimen/Inter) by Rasmus Andersson and [Chakra Petch](https://fonts.google.com/specimen/Chakra+Petch) by Cadson Demak, SIL Open Font License 1.1, loaded from Google Fonts.
