@@ -24,7 +24,11 @@ const PATHS = {
   calendar: 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4',
   retry: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   box: 'M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10',
-  room: 'M7 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6M17 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6M1 20a6 6 0 0 1 12 0M11 20a6 6 0 0 1 12 0',
+  globe: 'M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20',
+  lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
+  unlock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 7.7-1.5',
+  dice: 'M4 4h16v16H4zM8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01',
+  room:'M7 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6M17 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6M1 20a6 6 0 0 1 12 0M11 20a6 6 0 0 1 12 0',
 } as const;
 export type IconName = keyof typeof PATHS;
 withDefaults(defineProps<{ name: IconName; size?: number; filled?: boolean }>(), { size: 18 });

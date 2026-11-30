@@ -214,3 +214,12 @@ export function renderDoll(raw: unknown, state: PortraitState, accent: string): 
 // As an <img> src: the SVG's own animations still run, and its markup stays out of the page.
 export const dollURL = (raw: unknown, state: PortraitState, accent: string) =>
   'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(renderDoll(raw, state, accent));
+
+// A still thumbnail for the look picker: cropped close on the head, or the whole figure.
+export function dollThumbURL(raw: unknown, accent: string, crop: 'head' | 'body') {
+  const size = crop === 'head' ? 'viewBox="40 4 120 120" width="120" height="120"' : 'viewBox="0 0 200 300" width="80" height="120"';
+  const svg = renderDoll(raw, 'idle', accent)
+    .replace('viewBox="0 0 200 300" width="400" height="600"', size)
+    .replace('<style>', '<style>*{animation:none!important}');
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}

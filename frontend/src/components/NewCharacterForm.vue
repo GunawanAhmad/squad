@@ -1,43 +1,58 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, useId } from 'vue';
 import { api } from '../api';
 import { readable } from '../color';
 import { discretionBand } from '../labels';
-import { DOLL_OPTIONS, SKIN, dollURL, normalizeDoll, type Doll } from '../paperDoll';
+import { dollURL, normalizeDoll } from '../paperDoll';
 import { ask } from '../ui';
+import AppIcon from './AppIcon.vue';
+import AvatarEditor from './AvatarEditor.vue';
 import GameButton from './GameButton.vue';
 import GameSelect from './GameSelect.vue';
-import type { Character, CharacterDraft } from '../types';
+import TabBar from './TabBar.vue';
+import type { Character, CharacterDraft, PortraitState } from '../types';
 
-// Makes a character (describe → review the draft → save) or, with editId,
-// edits one made in the app. Both end in the same review form.
+// Makes a character (describe → shape the draft → save) or, with editId,
+// edits one made in the app. Both end in the same tabbed form beside a preview.
 const props = defineProps<{ chars: Character[]; editId?: string }>();
 const emit = defineEmits<{ saved: [Character]; cancel: [] }>();
 
-// Only what any non-assistant character may have; the server enforces it too.
-const TOOLS = [
-  { id: 'web_search', label: 'Web search' },
-  { id: 'fetch_url', label: 'Read pages' },
-  { id: 'remember', label: 'Remember' },
-  { id: 'recall', label: 'Recall' },
-  { id: 'forget', label: 'Forget' },
+// The tools any non-assistant character may have, as two abilities
+// (character.WebTools and character.MemoryTools; the server enforces it too).
+const ABILITIES = [
+  { icon: 'globe', title: 'Looks things up online', body: 'Searches the web and reads links you share.', tools: ['web_search', 'fetch_url'] },
+  {
+    icon: 'memory', title: 'Remembers you', tools: ['remember', 'recall', 'forget'],
+    body: "Keeps notes about you across chats, checks them before saying it doesn't know, and forgets things when you ask.",
+  },
+] as const;
+const ALL_TOOLS = ABILITIES.flatMap((a) => a.tools);
+type Ability = (typeof ABILITIES)[number];
+
+// The three bands discretionBand describes; a click writes the band's middle.
+const BANDS = [
+  { label: 'Open', value: 2, max: 3 },
+  { label: 'Discreet', value: 5, max: 7 },
+  { label: 'Vault', value: 9, max: 10 },
 ];
 
-// The portrait's traits, editable after the model picks them.
-const LOOK = Object.entries(DOLL_OPTIONS) as [keyof typeof DOLL_OPTIONS, readonly string[]][];
-const LOOK_LABELS: Record<keyof typeof DOLL_OPTIONS, string> = {
-  head: 'Head', build: 'Build', hair: 'Hair style', eyes: 'Eyes', facialHair: 'Facial hair', outfit: 'Outfit', accessory: 'Accessory',
-};
-const SKIN_LABELS = ['Palest', 'Light', 'Tan', 'Brown', 'Dark', 'Darkest'];
-const HAIR_COLORS = ['#2b2230', '#3b2a20', '#7a4a24', '#c98a3c', '#e6d3a3', '#b8b8c0', '#9a3b3b', '#3b6fb0'];
-const pick = <T,>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)];
-function randomDoll(): Doll {
-  const d = Object.fromEntries(LOOK.map(([k, opts]) => [k, pick(opts)]));
-  return { ...d, head: Math.random() < 0.15 ? 'robot' : 'human', skin: Math.floor(Math.random() * SKIN.length), hairColor: pick(HAIR_COLORS) } as Doll;
-}
+const EXAMPLES = [
+  { label: 'Japanese tutor', text: 'A strict but kind Japanese tutor who corrects my mistakes and quizzes me on vocabulary' },
+  { label: 'Grumpy chef', text: 'A grumpy chef who secretly loves teaching home cooks and roasts my recipes' },
+  { label: 'Stoic coach', text: 'A stoic philosopher who coaches me through stress with practical exercises' },
+  { label: 'Gym buddy', text: 'A cheerful gym buddy who plans my workouts and keeps me honest about them' },
+];
 
+const TABS = [
+  { id: 'profile', label: 'Profile' },
+  { id: 'look', label: 'Look' },
+  { id: 'abilities', label: 'Abilities' },
+  { id: 'advanced', label: 'Advanced' },
+];
+
+const id = useId();
+const tab = ref('profile');
 const description = ref('');
-const tools = ref<string[]>(TOOLS.map((t) => t.id));
 const draft = ref<CharacterDraft | null>(null);
 const busy = ref(false);
 const error = ref('');
@@ -49,8 +64,18 @@ const sameName = computed(() => {
   const n = draft.value?.name.trim().toLowerCase();
   return n ? props.chars.find((c) => c.id !== props.editId && c.name.toLowerCase() === n) : undefined;
 });
+const band = computed(() => BANDS.find((b) => (draft.value?.discretion ?? 0) <= b.max));
+
+// The preview acts out each pose in turn; a click (or reduced motion) holds it.
+const POSES: PortraitState[] = ['idle', 'talking', 'thinking'];
+const pose = ref<PortraitState>('idle');
+const paused = ref(matchMedia('(prefers-reduced-motion: reduce)').matches);
+let timer = 0;
 
 onMounted(() => {
+  timer = window.setInterval(() => {
+    if (draft.value && !paused.value) pose.value = POSES[(POSES.indexOf(pose.value) + 1) % POSES.length];
+  }, 3000);
   if (props.editId) {
     void run(async () => {
       const d = await api<CharacterDraft>(`/api/characters/${encodeURIComponent(props.editId!)}/draft`);
@@ -58,9 +83,14 @@ onMounted(() => {
     });
   }
 });
+onUnmounted(() => clearInterval(timer));
 
-function toggleTool(list: string[], id: string) {
-  return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+const has = (a: Ability) => a.tools.some((t) => draft.value!.tools.includes(t));
+const partial = (a: Ability) => has(a) && !a.tools.every((t) => draft.value!.tools.includes(t));
+// All of an ability or none of it; a partial one from an older character stays as is until toggled.
+function toggleAbility(a: Ability) {
+  const rest = draft.value!.tools.filter((t) => !(a.tools as readonly string[]).includes(t));
+  draft.value!.tools = has(a) ? rest : [...rest, ...a.tools];
 }
 
 async function run(fn: () => Promise<void>) {
@@ -75,24 +105,39 @@ async function run(fn: () => Promise<void>) {
   }
 }
 
+// Drafted with every tool: the abilities tab narrows them.
 const generate = () => run(async () => {
   const d = await api<CharacterDraft>('/api/characters/draft', {
     method: 'POST',
-    body: JSON.stringify({ description: description.value.trim(), tools: tools.value }),
+    body: JSON.stringify({ description: description.value.trim(), tools: ALL_TOOLS }),
   });
-  draft.value = { ...d, doll: normalizeDoll(d.doll) }; // the selects need every trait set
+  draft.value = { ...d, doll: normalizeDoll(d.doll) }; // the editor needs every trait set
+  tab.value = 'profile';
 });
 
-const save = () => run(async () => {
-  const c = props.editId
-    ? await api<Character>(`/api/characters/${encodeURIComponent(props.editId)}`, { method: 'PATCH', body: JSON.stringify(draft.value) })
-    : await api<Character>('/api/characters', { method: 'POST', body: JSON.stringify(draft.value) });
-  if (!props.editId) {
-    draft.value = null;
-    description.value = '';
+async function redraft() {
+  if (await ask({ title: 'Replace this draft?', body: 'Your edits to this draft will be lost.', confirm: 'Redraft', danger: true })) await generate();
+}
+
+// Fields live on different tabs, so check here and open the tab with the problem.
+function save() {
+  const d = draft.value!;
+  const missing = !d.name.trim() ? ['profile', 'Give your character a name.'] : !d.persona.trim() ? ['advanced', "The persona can't be empty."] : null;
+  if (missing) {
+    [tab.value, error.value] = missing;
+    return;
   }
-  emit('saved', c);
-});
+  return run(async () => {
+    const c = props.editId
+      ? await api<Character>(`/api/characters/${encodeURIComponent(props.editId)}`, { method: 'PATCH', body: JSON.stringify(d) })
+      : await api<Character>('/api/characters', { method: 'POST', body: JSON.stringify(d) });
+    if (!props.editId) {
+      draft.value = null;
+      description.value = '';
+    }
+    emit('saved', c);
+  });
+}
 
 async function discard() {
   if (props.editId) return emit('cancel');
@@ -106,11 +151,8 @@ async function discard() {
     @submit.prevent="draft ? save() : generate()"
   >
     <template v-if="!draft && !editId">
-      <p class="muted">
-        Describe who you want to talk to. The Assistant drafts the character, and you review it before anything is saved.
-      </p>
       <label class="field">
-        <span class="label">Description</span>
+        <span class="label">Who do you want to talk to?</span>
         <textarea
           v-model="description"
           rows="3"
@@ -121,24 +163,24 @@ async function discard() {
       <div
         class="chips"
         role="group"
-        aria-labelledby="draft-tools"
+        aria-label="Examples"
       >
-        <span
-          id="draft-tools"
-          class="label"
-        >Tools</span>
+        <span class="hint">Try:</span>
         <button
-          v-for="t in TOOLS"
-          :key="t.id"
+          v-for="e in EXAMPLES"
+          :key="e.label"
           type="button"
           class="chip"
-          :aria-pressed="tools.includes(t.id)"
-          @click="tools = toggleTool(tools, t.id)"
+          :title="e.text"
+          @click="description = e.text"
         >
-          {{ t.label }}
+          {{ e.label }}
         </button>
       </div>
       <div class="dialog-actions">
+        <p class="hint">
+          The Assistant drafts it. You review everything before it's saved.
+        </p>
         <GameButton
           variant="primary"
           :disabled="busy || !description.trim()"
@@ -156,172 +198,226 @@ async function discard() {
     </p>
 
     <template v-else>
-      <fieldset class="group">
-        <legend class="section-title">
-          Identity
-        </legend>
-        <div class="row">
-          <label class="field grow">
-            <span class="label">Name</span>
-            <input
-              v-model="draft.name"
-              type="text"
-              maxlength="40"
-              required
-            >
-          </label>
-          <label class="field">
-            <span class="label">Colour</span>
-            <input
-              v-model="draft.accentColor"
-              type="color"
-            >
-          </label>
-        </div>
-        <p
-          v-if="sameName"
-          class="hint warn"
+      <div
+        class="char-shape"
+        :style="{ '--accent': shownAccent }"
+      >
+        <aside
+          class="char-preview"
+          aria-label="Preview"
         >
-          {{ sameName.name }} already exists ("{{ sameName.ui.tagline }}"). Two characters with one name are hard to tell apart.
-        </p>
-        <p
-          v-if="shownAccent !== draft.accentColor.toLowerCase()"
-          class="hint"
-        >
-          This colour is too dark to read on the dark background, so it's shown lighter: <span :style="{ color: shownAccent }">{{ draft.name || 'Name' }}</span>
-        </p>
-        <div class="char-look">
-          <img
-            class="char-doll"
-            :src="dollURL(draft.doll, 'idle', shownAccent)"
-            alt="Portrait preview"
+          <span class="section-title">How it appears</span>
+          <button
+            type="button"
+            class="char-preview-art"
+            :aria-pressed="paused"
+            :title="paused ? 'Play the poses' : 'Hold this pose'"
+            aria-label="Hold the preview's pose"
+            @click="paused = !paused"
           >
-          <div class="stack">
-            <GameButton
-              type="button"
-              @click="draft.doll = randomDoll()"
+            <img
+              :src="dollURL(draft.doll, pose, shownAccent)"
+              alt="Portrait preview"
             >
-              Randomize look
-            </GameButton>
-            <details>
-              <summary>Adjust look</summary>
-              <div class="char-look-fields">
-                <label
-                  v-for="[k, opts] in LOOK"
-                  :key="k"
-                  class="field"
-                ><span class="label">{{ LOOK_LABELS[k] }}</span>
-                  <GameSelect
-                    v-model="draft.doll[k]"
-                    :options="[...opts]"
-                  />
-                </label>
-                <label class="field"><span class="label">Skin</span>
-                  <select v-model.number="draft.doll.skin">
-                    <option
-                      v-for="(_, i) in SKIN"
-                      :key="i"
-                      :value="i"
-                    >{{ SKIN_LABELS[i] }}</option>
-                  </select>
-                </label>
-                <label class="field"><span class="label">Hair colour</span>
-                  <input
-                    v-model="draft.doll.hairColor"
-                    type="color"
-                  >
-                </label>
+          </button>
+          <span class="char-preview-text">
+            <span class="home-name">{{ draft.name || 'Name' }}</span>
+            <span class="home-tagline">{{ draft.tagline }}</span>
+          </span>
+          <p
+            v-if="draft.selectLine"
+            class="char-preview-greeting"
+          >
+            “{{ draft.selectLine }}”
+          </p>
+          <span class="home-desc">{{ draft.description }}</span>
+        </aside>
+
+        <div class="stack char-edit">
+          <TabBar
+            v-model="tab"
+            :tabs="TABS"
+            :id-prefix="id"
+            label="Character"
+          />
+
+          <div
+            v-show="tab === 'profile'"
+            :id="`${id}-panel-profile`"
+            role="tabpanel"
+            class="stack"
+            :aria-labelledby="`${id}-tab-profile`"
+          >
+            <details
+              v-if="!editId"
+              class="redraft"
+            >
+              <summary>Not quite right? Redraft from your description</summary>
+              <div class="stack">
+                <textarea
+                  v-model="description"
+                  rows="3"
+                  maxlength="1000"
+                  aria-label="Description"
+                />
+                <GameButton
+                  type="button"
+                  :disabled="busy || !description.trim()"
+                  @click="redraft"
+                >
+                  <AppIcon name="retry" /> {{ busy ? 'Drafting…' : 'Redraft' }}
+                </GameButton>
               </div>
             </details>
+            <div class="row">
+              <label class="field grow">
+                <span class="label">Name</span>
+                <input
+                  v-model="draft.name"
+                  type="text"
+                  maxlength="40"
+                >
+              </label>
+              <label class="field">
+                <span class="label">Colour</span>
+                <input
+                  v-model="draft.accentColor"
+                  type="color"
+                >
+              </label>
+            </div>
+            <p
+              v-if="sameName"
+              class="hint warn"
+            >
+              {{ sameName.name }} already exists ("{{ sameName.ui.tagline }}"). Two characters with one name are hard to tell apart.
+            </p>
+            <p
+              v-if="shownAccent !== draft.accentColor.toLowerCase()"
+              class="hint"
+            >
+              This colour is too dark to read on the dark background, so it's shown lighter.
+            </p>
+            <label class="field">
+              <span class="label">Tagline <span class="muted">· under the name in the sidebar and home</span></span>
+              <input
+                v-model="draft.tagline"
+                type="text"
+                maxlength="80"
+              >
+            </label>
+            <label class="field">
+              <span class="label">About <span class="muted">· on the home card and profile</span></span>
+              <textarea
+                v-model="draft.description"
+                rows="4"
+                maxlength="300"
+              />
+            </label>
+            <label class="field">
+              <span class="label">Greeting <span class="muted">· the first thing you see in a new chat</span></span>
+              <textarea
+                v-model="draft.selectLine"
+                rows="2"
+                maxlength="160"
+              />
+            </label>
+          </div>
+
+          <div
+            v-show="tab === 'look'"
+            :id="`${id}-panel-look`"
+            role="tabpanel"
+            :aria-labelledby="`${id}-tab-look`"
+          >
+            <AvatarEditor
+              v-model="draft.doll"
+              :accent="shownAccent"
+            />
+          </div>
+
+          <div
+            v-show="tab === 'abilities'"
+            :id="`${id}-panel-abilities`"
+            role="tabpanel"
+            class="stack"
+            :aria-labelledby="`${id}-tab-abilities`"
+          >
+            <label
+              v-for="a in ABILITIES"
+              :key="a.icon"
+              class="ability"
+            >
+              <AppIcon :name="a.icon" />
+              <span class="ability-text">
+                <span class="ability-title">{{ a.title }}</span>
+                <span class="hint">{{ a.body }}</span>
+                <span
+                  v-if="partial(a)"
+                  class="hint warn"
+                >Partly on. Switch it off and on to turn all of it on.</span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                :checked="has(a)"
+                @change="toggleAbility(a)"
+              >
+            </label>
+            <fieldset class="group">
+              <legend class="section-title">
+                In group rooms
+              </legend>
+              <p class="hint">
+                How much it repeats what you told it privately.
+              </p>
+              <div
+                class="chips"
+                role="group"
+                aria-label="Discretion in rooms"
+              >
+                <button
+                  v-for="b in BANDS"
+                  :key="b.label"
+                  type="button"
+                  class="chip"
+                  :aria-pressed="band === b"
+                  @click="draft.discretion = b.value"
+                >
+                  {{ b.label }}
+                </button>
+              </div>
+              <p class="hint">
+                {{ discretionBand(draft.discretion) }}
+              </p>
+            </fieldset>
+          </div>
+
+          <div
+            v-show="tab === 'advanced'"
+            :id="`${id}-panel-advanced`"
+            role="tabpanel"
+            class="stack"
+            :aria-labelledby="`${id}-tab-advanced`"
+          >
+            <label class="field">
+              <span class="label">Persona <span class="muted">· the instructions it follows; memory instructions are added for you</span></span>
+              <textarea
+                v-model="draft.persona"
+                rows="10"
+                maxlength="4000"
+              />
+            </label>
+            <label class="field">
+              <span class="label">Model <span class="muted">· leave as is unless you want a different one</span></span>
+              <GameSelect
+                v-model="draft.model"
+                :options="models"
+              />
+            </label>
           </div>
         </div>
-      </fieldset>
-
-      <fieldset class="group">
-        <legend class="section-title">
-          Personality
-        </legend>
-        <label class="field">
-          <span class="label">Tagline <span class="muted">· one line under the name</span></span>
-          <input
-            v-model="draft.tagline"
-            type="text"
-            maxlength="80"
-          >
-        </label>
-        <label class="field">
-          <span class="label">Card description</span>
-          <textarea
-            v-model="draft.description"
-            rows="2"
-            maxlength="300"
-          />
-        </label>
-        <label class="field">
-          <span class="label">Greeting <span class="muted">· shown when a chat is empty</span></span>
-          <input
-            v-model="draft.selectLine"
-            type="text"
-            maxlength="160"
-          >
-        </label>
-        <details :open="!!editId">
-          <summary>Persona (the instructions it follows)</summary>
-          <label class="field">
-            <span class="label muted">Memory instructions are added for you.</span>
-            <textarea
-              v-model="draft.persona"
-              rows="7"
-              maxlength="4000"
-              required
-            />
-          </label>
-        </details>
-      </fieldset>
-
-      <fieldset class="group">
-        <legend class="section-title">
-          Behaviour
-        </legend>
-        <div
-          class="chips"
-          role="group"
-          aria-labelledby="edit-tools"
-        >
-          <span
-            id="edit-tools"
-            class="label"
-          >Tools</span>
-          <button
-            v-for="t in TOOLS"
-            :key="t.id"
-            type="button"
-            class="chip"
-            :aria-pressed="draft.tools.includes(t.id)"
-            @click="draft.tools = toggleTool(draft.tools, t.id)"
-          >
-            {{ t.label }}
-          </button>
-        </div>
-        <label class="field">
-          <span class="label">Model</span>
-          <GameSelect
-            v-model="draft.model"
-            :options="models"
-          />
-        </label>
-        <label class="field">
-          <span class="label">Discretion in rooms: {{ draft.discretion }}/10</span>
-          <input
-            v-model.number="draft.discretion"
-            type="range"
-            min="0"
-            max="10"
-            :aria-valuetext="`${draft.discretion} of 10: ${discretionBand(draft.discretion)}`"
-          >
-          <span class="hint">{{ discretionBand(draft.discretion) }}</span>
-        </label>
-      </fieldset>
+      </div>
 
       <div class="dialog-actions">
         <GameButton
