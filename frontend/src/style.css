@@ -1129,3 +1129,6 @@ input[role="switch"]:checked::after { background: var(--bg); transform: translat
     transition-duration: 1ms !important;
   }
 }
+
+/* Theme switch crossfade (toggleTheme). */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .35s; animation-timing-function: ease; }

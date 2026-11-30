@@ -4,7 +4,7 @@ import { api } from './api';
 import { play, settings, unlock } from './audio';
 import { readable } from './color';
 import { askNotify, daily, startDaily } from './daily';
-import { theme } from './theme';
+import { theme, toggleTheme } from './theme';
 import { errorToast } from './ui';
 import AboutScreen from './components/AboutScreen.vue';
 import AppDialog from './components/AppDialog.vue';
@@ -297,7 +297,7 @@ const notifyLabel = computed(() => ({
           class="side-item"
           :title="theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'"
           :aria-label="theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'"
-          @click="theme = theme === 'dark' ? 'light' : 'dark'"
+          @click="toggleTheme"
         >
           <span class="side-icon"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></span>
           <span class="side-label">{{ theme === 'dark' ? 'Light mode' : 'Dark mode' }}</span>
