@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { api } from './api';
 import { play, settings, unlock } from './audio';
 import { readable } from './color';
 import { askNotify, daily, startDaily } from './daily';
+import { theme } from './theme';
 import { errorToast } from './ui';
 import AboutScreen from './components/AboutScreen.vue';
 import AppDialog from './components/AppDialog.vue';
@@ -31,6 +32,12 @@ const roomDialog = ref<InstanceType<typeof AppDialog>>();
 
 // Accents become text on a dark background; fix unreadable ones once, here.
 const withAccent = (c: Character): Character => ({ ...c, ui: { ...c.ui, accentColor: readable(c.ui.accentColor) } });
+
+// shortcut: re-adjusts the already-adjusted colour, so hues drift slightly over many switches; keep the raw accent if that shows.
+watch(theme, () => {
+  chars.value = chars.value.map(withAccent);
+  if (current.value) current.value = withAccent(current.value);
+});
 
 const roomMembers = (r: Room) =>
   r.members.map((id) => chars.value.find((c) => c.id === id)).filter((c): c is Character => !!c);
@@ -284,6 +291,16 @@ const notifyLabel = computed(() => ({
         >
           <span class="side-icon"><AppIcon :name="settings.muted ? 'mute' : 'sound'" /></span>
           <span class="side-label">Sound & alerts</span>
+        </button>
+        <button
+          type="button"
+          class="side-item"
+          :title="theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'"
+          :aria-label="theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'"
+          @click="theme = theme === 'dark' ? 'light' : 'dark'"
+        >
+          <span class="side-icon"><AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" /></span>
+          <span class="side-label">{{ theme === 'dark' ? 'Light mode' : 'Dark mode' }}</span>
         </button>
       </div>
     </nav>

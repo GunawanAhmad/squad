@@ -17,11 +17,14 @@
   --text: #ececf2;
   --soft: #c9c9d6;
   --muted: #9a9aae;
-  --border: rgba(255, 255, 255, .08);
-  --border-strong: rgba(255, 255, 255, .14);
-  --hover: rgba(255, 255, 255, .06);
+  --border: rgb(var(--ink) / .08);
+  --border-strong: rgb(var(--ink) / .14);
+  --hover: rgb(var(--ink) / .06);
   --danger: #ff7b7b;
   --code-bg: #0d0d16;
+  --warn: #f3c969;
+  --on-accent: #0b0b12;
+  --ink: 255 255 255; /* hairlines and washes: white on dark, black on light */
   --r-sm: 6px;
   --r-md: 10px;
   --r-lg: 16px;
@@ -29,6 +32,24 @@
   --display: "Chakra Petch", system-ui, sans-serif;
   --body: Inter, system-ui, sans-serif;
   color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f4f8;
+  --side: #eaeaf1;
+  --surface: #ffffff;
+  --surface-deep: #f0f0f5;
+  --raised: #ffffff;
+  --text: #16161f;
+  --soft: #383846;
+  --muted: #5d5d70;
+  --danger: #c62828;
+  --code-bg: #e8e8ef;
+  --warn: #8a5a00;
+  --on-accent: #ffffff;
+  --ink: 0 0 0;
+  --accent: #5b4bd6; /* default #8b7bff is under 4.5:1 on white */
+  color-scheme: light;
 }
 
 * {
@@ -49,7 +70,7 @@ body {
 #app { height: 100dvh; }
 button { font: inherit; color: inherit; }
 code { padding: .1em .35em; border-radius: 4px; background: var(--code-bg); font-size: .9em; }
-:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 /* ---- Text --------------------------------------------------------------- */
 .page-title { margin: 0; color: var(--accent); font: 700 22px/1.2 var(--display); letter-spacing: .02em; }
@@ -59,7 +80,7 @@ code { padding: .1em .35em; border-radius: 4px; background: var(--code-bg); font
 .muted { color: var(--muted); font-size: 13px; }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .hint { margin: 0; color: var(--muted); font-size: 12.5px; }
-.hint.warn { color: #f3c969; }
+.hint.warn { color: var(--warn); }
 .hint.error { color: var(--danger); }
 
 .tag {
@@ -79,7 +100,7 @@ code { padding: .1em .35em; border-radius: 4px; background: var(--code-bg); font
   padding: 0 6px;
   border-radius: 999px;
   background: var(--accent);
-  color: #0b0b12;
+  color: var(--on-accent);
   font: 700 11px/20px var(--body);
   text-align: center;
 }
@@ -141,7 +162,7 @@ fieldset.group legend { padding: 0 8px 0 0; }
   padding: 0 14px;
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
-  background: rgba(255, 255, 255, .03);
+  background: rgb(var(--ink) / .03);
   color: var(--soft);
   font: 500 13px var(--body);
   white-space: nowrap;
@@ -158,8 +179,8 @@ fieldset.group legend { padding: 0 8px 0 0; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn.icon { width: 36px; padding: 0; }
 .btn.ghost { border-color: transparent; background: none; }
-.btn.primary { border-color: var(--accent); background: var(--accent); color: #0b0b12; font-weight: 600; }
-.btn.primary:not(:disabled):hover { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 80%, white); color: #0b0b12; }
+.btn.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary:not(:disabled):hover { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 80%, white); color: var(--on-accent); }
 /* Disabled primary reads as neutral: dark text on a faded accent was unreadable. */
 .btn.primary:disabled { border-color: var(--border-strong); background: var(--hover); color: var(--muted); opacity: 1; }
 .btn.danger { border-color: color-mix(in oklab, var(--danger) 45%, transparent); color: var(--danger); }
@@ -494,7 +515,7 @@ fieldset.group legend { padding: 0 8px 0 0; }
 }
 
 .dashed {
-  border: 1px dashed rgba(255, 255, 255, .2);
+  border: 1px dashed rgb(var(--ink) / .2);
   background: transparent;
   color: var(--muted);
   font-weight: 600;
@@ -526,7 +547,7 @@ fieldset.group legend { padding: 0 8px 0 0; }
   cursor: pointer;
   transition: border-color .15s;
 }
-.room-card:hover { border-color: rgba(255, 255, 255, .28); }
+.room-card:hover { border-color: rgb(var(--ink) / .28); }
 .room-card.dashed { justify-content: center; }
 .room-card .head-stack .head-avatar { border-color: var(--surface); }
 .room-name { font: 600 15px var(--body); }
@@ -605,7 +626,7 @@ main {
   padding: 8px 8px 8px 16px;
   border: 1px solid color-mix(in oklab, var(--accent) 35%, transparent);
   border-radius: var(--r-lg);
-  background: rgba(255, 255, 255, .04);
+  background: rgb(var(--ink) / .04);
   transition: border-color .12s;
 }
 .composer:focus-within { border-color: var(--accent); }
@@ -655,7 +676,7 @@ main {
 }
 .msg.user > .text { white-space: pre-wrap; }
 
-.msg.assistant { align-self: flex-start; color: #e2e2ea; line-height: 1.65; }
+.msg.assistant { align-self: flex-start; color: var(--text); line-height: 1.65; }
 
 .msg.error {
   display: flex;
@@ -693,7 +714,7 @@ main {
 .msg > .text :is(p, ul, ol, pre, blockquote) { margin: .5em 0; }
 .msg > .text :is(ul, ol) { padding-left: 1.4em; }
 .msg > .text pre { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
-.msg > .text pre code.hljs, .msg > .text pre code { display: block; padding: 10px 12px; background: var(--code-bg); white-space: pre; }
+.msg > .text pre code.hljs, .msg > .text pre code { display: block; padding: 10px 12px; background: #0d0d16; color: #c9d1d9; white-space: pre; }
 .msg a { color: var(--accent); }
 
 /* Wide content scrolls inside the message instead of crushing columns (.msg's overflow-wrap would break words mid-cell). */
@@ -707,7 +728,7 @@ main {
   font-size: .92em;
 }
 .msg > .text :is(th, td) { padding: 6px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
-.msg > .text th { background: rgba(255, 255, 255, .05); }
+.msg > .text th { background: rgb(var(--ink) / .05); }
 .msg > .text .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
 .msg > .text .katex { overflow-wrap: normal; }
 .msg > .text hr { margin: 1em 0; border: 0; border-top: 1px solid var(--border); }
@@ -720,7 +741,7 @@ main {
   margin-bottom: 6px;
   padding: 3px 10px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, .05);
+  background: rgb(var(--ink) / .05);
   color: var(--muted);
   font-size: 12px;
 }
@@ -736,7 +757,7 @@ main {
   width: min(380px, 100%);
   padding: 12px 16px 48px;
   overflow-y: auto;
-  background: #09090f; /* opaque: a translucent panel let the chat text show through */
+  background: var(--side); /* opaque: a translucent panel let the chat text show through */
   border-left: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
   box-shadow: -18px 0 48px #000a;
 }
@@ -878,7 +899,7 @@ main {
   padding: 10px 10px 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  background: rgba(255, 255, 255, .02);
+  background: rgb(var(--ink) / .02);
   font-size: 14px;
 }
 .fact-list li.forgotten { opacity: .55; }
@@ -1034,7 +1055,7 @@ input[role="switch"]:checked::after { background: var(--bg); transform: translat
 }
 .swatch:is([aria-pressed="true"], .on) { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent); }
 .swatch input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 50%; opacity: 0; cursor: pointer; }
-.swatch:has(input:focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
+.swatch:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
 :is(.thumb, .swatch):disabled, .swatch:has(input:disabled) { cursor: not-allowed; }
 
 /* ---- Narrower screens --------------------------------------------------- */
