@@ -10,7 +10,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg17
     ports:
-      - "127.0.0.1:5432:5432" # localhost only: never 0.0.0.0, published ports bypass the host firewall
+      - "127.0.0.1:5433:5432" # localhost only: never 0.0.0.0, published ports bypass the host firewall
     environment:
       POSTGRES_USER: characters
       POSTGRES_PASSWORD: characters

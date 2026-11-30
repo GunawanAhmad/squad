@@ -129,7 +129,7 @@ func main() {
 	if os.Getenv("DEV") != "" {
 		// `make dev` proxies the UI to Vite so edits hot-reload at one URL;
 		// the last `make web` build answers while Vite is restarting.
-		target, err := url.Parse(envOr("VITE_URL", "http://127.0.0.1:5173"))
+		target, err := url.Parse(envOr("VITE_URL", "http://127.0.0.1:5175"))
 		if err != nil {
 			log.Fatalf("VITE_URL: %v", err)
 		}

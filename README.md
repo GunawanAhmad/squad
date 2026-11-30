@@ -201,7 +201,7 @@ hot-update, and a change to Go code, `store/migrations`, `agents/*.json` or
 previous server running and prints the compiler error. Ctrl+C stops the app and
 Vite; Postgres, SearXNG and Ollama stay up.
 
-`make ui` runs Vite alone on :5173, `make web` builds the UI into `web/`, and
+`make ui` runs Vite alone on :5175, `make web` builds the UI into `web/`, and
 `make build` compiles `./squad`, which embeds that build and needs no Vite.
 
 ### Configuration (`.env`)

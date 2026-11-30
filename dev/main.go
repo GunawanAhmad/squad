@@ -27,7 +27,7 @@ import (
 const (
 	binDir    = ".tmp"
 	binary    = ".tmp/squad"
-	viteURL   = "http://127.0.0.1:5173"
+	viteURL   = "http://127.0.0.1:5175"
 	pollEvery = 250 * time.Millisecond // how often the source tree is re-read
 	quietFor  = 400 * time.Millisecond // wait out a save burst before building
 	stopGrace = 5 * time.Second        // SIGINT to a child, then SIGKILL

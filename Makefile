@@ -11,7 +11,7 @@ GO_PKGS := $(shell go list ./... 2>/dev/null | grep -v node_modules)
 dev: .env search frontend/node_modules
 	@mkdir -p .tmp && go build -o .tmp/dev ./dev && exec .tmp/dev # exec: one process to signal, no `go run` wrapper
 
-# Vite alone on :5173 (proxies /api to a running server); `make dev` runs it.
+# Vite alone on :5175 (proxies /api to a running server); `make dev` runs it.
 ui: frontend/node_modules
 	cd frontend && npm run dev
 
