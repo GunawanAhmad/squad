@@ -894,6 +894,13 @@ main {
 .about-screen .muted, .about-screen p { margin: 0; }
 .about-screen textarea { min-height: 320px; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
 
+/* ---- Marketplace -------------------------------------------------------- */
+.market-card { cursor: default; }
+.market-card:hover { transform: none; }
+.market-card .home-info { flex: 1; }
+.market-card .home-name { margin: 0; }
+.market-foot { display: flex; gap: 8px; padding: 0 16px 16px; }
+
 /* ---- New / edit character ----------------------------------------------- */
 .char-form .muted { margin: 0; }
 .char-look { display: flex; gap: 16px; align-items: center; }

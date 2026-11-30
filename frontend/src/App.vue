@@ -12,13 +12,14 @@ import CharacterPortrait from './components/CharacterPortrait.vue';
 import ChatScreen from './components/ChatScreen.vue';
 import HomeScreen from './components/HomeScreen.vue';
 import AppIcon from './components/AppIcon.vue';
+import MarketplaceScreen from './components/MarketplaceScreen.vue';
 import MemoryScreen from './components/MemoryScreen.vue';
 import NewCharacterForm from './components/NewCharacterForm.vue';
 import NewRoomForm from './components/NewRoomForm.vue';
 import RoomScreen from './components/RoomScreen.vue';
 import type { Character, Room } from './types';
 
-type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about';
+type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace';
 const screen = ref<Screen>('home');
 const chars = ref<Character[]>([]);
 const rooms = ref<Room[]>([]);
@@ -48,8 +49,12 @@ onMounted(async () => {
   } catch {
     // Characters still work without the rooms list; a reload retries it.
   }
-  const assistant = chars.value.find((c) => c.id === 'assistant');
-  if (assistant) startDaily(() => pick(assistant));
+  // The poll runs with or without a daily agent: it also drives every
+  // character's day close. The daily agent may be installed later.
+  startDaily(() => {
+    const d = chars.value.find((c) => c.daily);
+    if (d) pick(d);
+  });
 });
 
 function go(next: Screen) {
@@ -103,6 +108,20 @@ function characterDeleted(id: string) {
   home();
 }
 
+function installed(c: Character) {
+  chars.value.push(withAccent(c));
+}
+
+function uninstalled(id: string) {
+  chars.value = chars.value.filter((x) => x.id !== id);
+  if (current.value?.id === id) current.value = null;
+}
+
+function openInstalled(id: string) {
+  const c = chars.value.find((x) => x.id === id);
+  if (c) pick(c);
+}
+
 function roomCreated(r: Room) {
   roomDialog.value?.close();
   openRoom(r);
@@ -151,7 +170,7 @@ const notifyLabel = computed(() => ({
           :key="c.id"
           type="button"
           class="side-item"
-          :aria-label="c.name + (c.id === 'assistant' && daily.unread ? `, ${daily.unread} new` : '')"
+          :aria-label="c.name + (c.daily && daily.unread ? `, ${daily.unread} new` : '')"
           :title="`${c.name}: ${c.ui.tagline}`"
           :aria-current="screen === 'chat' && current?.id === c.id ? 'page' : undefined"
           :style="{ '--accent': c.ui.accentColor }"
@@ -166,7 +185,7 @@ const notifyLabel = computed(() => ({
             <span class="side-sub">{{ c.ui.tagline }}</span>
           </span>
           <span
-            v-if="c.id === 'assistant' && daily.unread"
+            v-if="c.daily && daily.unread"
             class="badge"
             aria-hidden="true"
           >{{ daily.unread }}</span>
@@ -180,6 +199,17 @@ const notifyLabel = computed(() => ({
         >
           <span class="side-icon"><AppIcon name="plus" /></span>
           <span class="side-label">New character</span>
+        </button>
+        <button
+          type="button"
+          class="side-item quiet"
+          title="Marketplace: install more agents"
+          aria-label="Marketplace"
+          :aria-current="screen === 'marketplace' ? 'page' : undefined"
+          @click="go('marketplace')"
+        >
+          <span class="side-icon"><AppIcon name="box" /></span>
+          <span class="side-label">Marketplace</span>
         </button>
 
         <h2 class="side-heading">
@@ -334,6 +364,12 @@ const notifyLabel = computed(() => ({
         @pick="memoryId = $event"
       />
       <AboutScreen v-else-if="screen === 'about'" />
+      <MarketplaceScreen
+        v-else-if="screen === 'marketplace'"
+        @installed="installed"
+        @uninstalled="uninstalled"
+        @pick="openInstalled"
+      />
     </Transition>
 
     <AppDialog

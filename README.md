@@ -10,22 +10,37 @@ database that keeps every conversation.
 
 ## The squad
 
-Characters are defined in `characters.json`, and you can make more from the
-home screen: describe one, pick its tools (web and its own memory only), review
-the draft, and save it to the `characters` table. A character made in the app
-can be edited or deleted from its profile (the ⓘ button in its chat); the ones
-in `characters.json` change only in that file. Deleting hides the character but
-keeps its id taken, so a new character never inherits the old one's memory, and
-it is refused while the character is in a room. Three ship today:
+Shipped agents live in `agents/`, one JSON file each, embedded in the binary:
 
-| Character | What it does | Default model |
-|---|---|---|
-| **Socrates** | Answers questions with questions until you find out what you actually believe. | `deepseek-v4.1-flash` |
-| **Ria** | Researcher: searches the web, reads the pages, cites every source. | Claude `opus` via the `claude` CLI |
-| **Assistant** | Keeps your day: morning and evening check-ins, plans, what you actually did, reminders. Answers anything else too. | `claude-haiku-5-5` |
+- `agents/builtin/` are in the squad from the first run.
+- `agents/marketplace/` are listed on the **Marketplace** screen (sidebar) and
+  join only when you install one. Uninstalling takes the agent out of the squad
+  but keeps its chats, records and memory, so installing it again brings them
+  back. It is refused while the agent is in a room.
+
+You can also make characters from the home screen: describe one, pick its
+tools (web and its own memory only), review the draft, and save it to the
+`characters` table. A character made in the app can be edited or deleted from
+its profile (the ⓘ button in its chat); shipped agents change only in their
+file. Deleting hides the character but keeps its id taken, so a new character
+never inherits the old one's memory, and it is refused while the character is
+in a room. Three ship today:
+
+| Character | Where | What it does | Default model |
+|---|---|---|---|
+| **Socrates** | built in | Answers questions with questions until you find out what you actually believe. | `deepseek-v4.1-flash` |
+| **Ria** | built in | Researcher: searches the web, reads the pages, cites every source. | Claude `opus` via the `claude` CLI |
+| **Assistant** | marketplace | Keeps your day: morning and evening check-ins, plans, what you actually did, reminders. Answers anything else too. | `claude-haiku-5-5` |
 
 Socrates and Ria are conversation partners. The Assistant is the only one with
-a daily routine (see [The Assistant's day](#the-assistants-day)).
+a daily routine (see [The Assistant's day](#the-assistants-day)): its file sets
+`"daily": true`, which only a shipped agent may do, and only one at a time.
+A database that already talked to the Assistant before it moved to the
+marketplace keeps it installed.
+
+Background work does not depend on the Assistant: the share gate, the day
+close (facts for every character), the rolling summary and character drafts
+run on `claude-haiku-5-5` via OpenCode, or on the `jobs_model` setting if set.
 
 ## How it works
 
@@ -163,7 +178,8 @@ The Assistant has one conversation per day instead of separate chats.
 - **No unasked advice:** it asks and records; it gives advice only when you ask.
 
 Nothing runs on a timer. An open browser tab polls `/api/assistant/due` every
-60 s, whichever screen it shows (unread Assistant messages get a badge); the
+60 s, whichever screen it shows and whether or not the Assistant is installed
+(without it, the poll only closes past days) (unread Assistant messages get a badge); the
 server decides what is due (a check-in, a reminder, a day to close)
 and records that decision, so a missed poll, a restart, or two open tabs can't
 send a check-in twice. If no tab is open, nothing fires until one is.
@@ -180,7 +196,7 @@ make dev               # compose services + hot reload on 127.0.0.1:8080
 
 Open http://127.0.0.1:8080. The Go server proxies every non-`/api` request to
 Vite, so that URL is always the live UI: saved `.vue`/`.ts`/`.css` files
-hot-update, and a change to Go code, `store/migrations`, `characters.json` or
+hot-update, and a change to Go code, `store/migrations`, `agents/*.json` or
 `.env` rebuilds and restarts the server in place. A failed build leaves the
 previous server running and prints the compiler error. Ctrl+C stops the app and
 Vite; Postgres, SearXNG and Ollama stay up.
@@ -205,11 +221,12 @@ the host firewall, so don't change them to `0.0.0.0`.
 
 ## Add a character
 
-Add an entry to `characters.json`:
+Add a file to `agents/builtin/` (always in the squad) or
+`agents/marketplace/` (installed from the Marketplace screen), named after the id:
 
 ```jsonc
 {
-  "id": "chef",                  // stable: memory and chats are keyed by it
+  "id": "chef",                  // stable: memory and chats are keyed by it (agents/builtin/chef.json)
   "name": "Chef",
   "persona": "You are …",        // the system prompt
   "model": "deepseek-v4.1-flash",
@@ -226,21 +243,24 @@ Add an entry to `characters.json`:
 
 Put the portrait images in `frontend/public/characters/<id>/`. That folder is
 gitignored, so the images stay on your machine. A running `make dev` picks up
-the new entry when `characters.json` changes; reload the browser for a new
-portrait.
+the new file when anything in `agents/` changes; reload the browser for a new
+portrait. Leave out `daily`: only the Assistant keeps the day.
 Don't rename an `id` later: its chats and facts stay under the old one.
 
 ## Code map
 
 | Path | What's there |
 |---|---|
-| `main.go` | Composition root: reads env and `characters.json`, wires the packages below, serves the UI. |
-| `server/` | HTTP API handlers (characters, conversations, rooms, assistant records, memory screen). |
-| `character/` | The `Character` config, validation, the live roster, and each character's memory prompt. |
+| `main.go` | Composition root: reads env and the shipped agents, wires the packages below, serves the UI. |
+| `agents/` | The shipped agent files (data only): `builtin/` always on, `marketplace/` installable. |
+| `daily/` | The daily routine a `"daily": true` agent gets, all in one place: its tools (tasks, activities, reminders, overview, summary, skip, undo), the `<today>` records in its prompt, check-ins and reminder firing, the rolling summary of today's thread, and the Today panel's API. |
+| `server/` | HTTP API handlers (characters, marketplace, conversations, rooms, settings, the poll, memory screen). |
+| `character/` | The `Character` config, validation, the live roster (with marketplace install/uninstall), and each character's memory prompt. |
 | `backup/` | Daily `pg_dump` backup with pruning. |
-| `assistant/` | Turn loop, prompt building, pre-retrieval, check-ins, nightly close, embedding worker. |
+| `runner/` | What every agent shares: the turn loop, prompt building, pre-retrieval, the room share gate, the nightly day close (facts for every character), the embedding worker. |
+| `httpx/` | JSON-over-HTTP helpers shared by `server/` and `daily/`. |
 | `llm/` | Model adapters: OpenCode, `claude` CLI, embeddings, and a fake model for tests. |
-| `tools/` | The tool registry and every tool. |
+| `tools/` | The tool registry and the tools every agent may use: web and its own memory, plus the undo log. A capability adds its own (`daily.Register`). |
 | `store/` | Postgres access and numbered migrations (`store/migrations/`). |
 | `eval/` | Model evals for tool use, memory, grounding and the room share gate. These spend real API credit. |
 | `frontend/` | Vue app: a sidebar of characters and rooms, chat and room screens with profile sheets, Memory, and About me. It builds into `web/`, which the binary embeds. |

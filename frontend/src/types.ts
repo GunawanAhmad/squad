@@ -6,7 +6,9 @@ export const USER_SPEAKER = 'me';
 export interface Character {
   id: string; name: string; model: string; models: string[] | null;
   discretion: number; // 0-10, how much the character shares about you in a room
-  custom: boolean; // made in the app: editable and deletable (characters.json ones are not)
+  custom: boolean; // made in the app: editable and deletable (shipped agents are not)
+  marketplace: boolean; // installed from the marketplace: can be uninstalled
+  daily: boolean; // keeps the day: daily thread, check-ins, Today panel
   ui: {
     tagline: string; description: string; accentColor: string; selectLine: string;
     portrait?: Record<PortraitState, string>; // painted; characters made in the app have none
@@ -15,6 +17,8 @@ export interface Character {
     voice: { pitch: number; rate: number; blipFrequency: number };
   };
 }
+// A marketplace listing (marketplace.go).
+export type MarketAgent = Character & { installed: boolean };
 // The editable part of a new character (handlers_characters.go charDraft).
 export interface CharacterDraft {
   name: string; tagline: string; description: string; selectLine: string; accentColor: string;

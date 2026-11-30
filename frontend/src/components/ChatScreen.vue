@@ -21,7 +21,7 @@ const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: 
 
 const c = computed(() => props.character); // edits from the sheet arrive as a new prop
 const id = props.character.id; // the screen is keyed by id, so this never changes
-const isAssistant = id === 'assistant';
+const isAssistant = props.character.daily; // the daily agent: today's thread and panel
 
 const messages = ref<Message[]>([]);
 const input = ref('');

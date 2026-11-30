@@ -6,12 +6,12 @@ import (
 )
 
 func TestWatched(t *testing.T) {
-	for _, name := range []string{"main.go", "0004.sql", "characters.json", ".env", "go.mod", "go.sum"} {
+	for _, name := range []string{"main.go", "store/migrations/0004.sql", "agents/marketplace/assistant.json", ".env", "go.mod", "go.sum"} {
 		if !watched(name) {
 			t.Errorf("%s should trigger a rebuild", name)
 		}
 	}
-	for _, name := range []string{"App.vue", "style.css", "package-lock.json", "README.md", "2026-12-01.dump"} {
+	for _, name := range []string{"App.vue", "style.css", "package-lock.json", "README.md", "2026-12-01.dump", "frontend/tsconfig.json"} {
 		if watched(name) {
 			t.Errorf("%s should not trigger a rebuild", name)
 		}
@@ -46,7 +46,7 @@ func TestSnapshotSkipsBuildTrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"main.go", "go.mod", "characters.json", "store/migrate.go"} {
+	for _, want := range []string{"main.go", "go.mod", "agents/builtin/ria.json", "store/migrate.go"} {
 		if _, ok := files[want]; !ok {
 			t.Errorf("snapshot misses %s", want)
 		}

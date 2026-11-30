@@ -5,30 +5,32 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"squad/daily"
 	"strings"
 	"testing"
 
-	"squad/assistant"
 	"squad/character"
 	"squad/llm"
+	"squad/runner"
 	"squad/tools"
 )
 
-// characterServer has an assistant (whose model drafts) and a scripted model.
+// characterServer has a jobs model (which drafts), an assistant and a scripted model.
 func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character.Character) {
 	t.Helper()
 	fake := llm.NewFake(steps...)
-	runner := assistant.New(assistant.Config{
-		Store: newMemStore(), Tools: tools.New(),
-		Models: map[string]llm.Model{string(llm.OpenCodeProvider): fake},
+	turns := runner.New(runner.Config{
+		Store: newMemStore(), Tools: allTools(),
+		Models:    map[string]llm.Model{string(llm.OpenCodeProvider): fake},
+		JobsModel: "fast",
 	})
 	r := character.NewRoster([]character.Character{
-		{ID: "assistant", Name: "Assistant", Model: "fast", Models: []string{"fast", "claude/opus"}, Tools: []string{"plan_tasks"}},
+		{ID: "assistant", Name: "Assistant", Model: "fast", Models: []string{"fast", "claude/opus"}, Tools: []string{"plan_tasks"}, Daily: true},
 		{ID: "pip", Name: "Pip", Model: "fast"},
-	}, tools.New())
+	}, allTools())
 	var saved []character.Character
 	r.Save = func(_ context.Context, c character.Character) error { saved = append(saved, c); return nil }
-	return &Server{roster: r, runner: runner, db: newMemStore()}, &saved
+	return &Server{roster: r, runner: turns, db: newMemStore()}, &saved
 }
 
 func TestDraftCharacterClampsModelOutput(t *testing.T) {
@@ -56,7 +58,7 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 		t.Fatalf("doll: known traits kept, the rest defaulted: %+v", d.Doll)
 	}
 	if strings.Join(d.Tools, ",") != "web_search,recall" || d.Model != "fast" {
-		t.Fatalf("tools/model come from the request and the assistant: %v %q", d.Tools, d.Model)
+		t.Fatalf("tools come from the request, the model from the jobs model: %v %q", d.Tools, d.Model)
 	}
 }
 
@@ -147,7 +149,7 @@ func TestEditAndDeleteCustomCharacter(t *testing.T) {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
 
-	// Built-ins come from characters.json and stay read-only.
+	// Shipped agents come from agents/ and stay read-only.
 	for _, req := range [][2]string{{"GET", "/api/characters/pip/draft"}, {"PATCH", "/api/characters/pip"}, {"DELETE", "/api/characters/pip"}} {
 		if w := doJSON(t, h, req[0], req[1], `{}`); w.Code != http.StatusForbidden {
 			t.Fatalf("%s %s: %d", req[0], req[1], w.Code)
@@ -191,4 +193,11 @@ func TestEditAndDeleteCustomCharacter(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil || made.ID != "mara-2" {
 		t.Fatalf("recreate: %d %s", w.Code, w.Body)
 	}
+}
+
+// allTools is the registry main.go builds: shared tools plus the daily ones.
+func allTools() *tools.Registry {
+	r := tools.New()
+	daily.Register(r)
+	return r
 }

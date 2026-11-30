@@ -64,3 +64,17 @@ func TestUpdateAndDeleteCharacter(t *testing.T) {
 		t.Fatalf("update deleted: %v", err)
 	}
 }
+
+func TestSetAgentInstalledRoundTrip(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	for _, on := range []bool{true, true, false, false, true} { // both directions are idempotent
+		if err := db.SetAgentInstalled(ctx, "assistant", on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, err := db.InstalledAgents(ctx)
+	if err != nil || len(ids) != 1 || ids[0] != "assistant" {
+		t.Fatalf("installed = %v (%v)", ids, err)
+	}
+}

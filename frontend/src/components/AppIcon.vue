@@ -23,6 +23,7 @@ const PATHS = {
   arrowDown: 'M12 5v14M6 13l6 6 6-6',
   calendar: 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4',
   retry: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+  box: 'M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10',
   room: 'M7 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6M17 10a3 3 0 1 0 0-6a3 3 0 1 0 0 6M1 20a6 6 0 0 1 12 0M11 20a6 6 0 0 1 12 0',
 } as const;
 export type IconName = keyof typeof PATHS;

@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"squad/assistant"
+	"squad/runner"
 )
 
 const (
@@ -48,7 +48,7 @@ func (b *Daily) Maybe(ctx context.Context, now time.Time) {
 	if b == nil {
 		return
 	}
-	day := now.In(assistant.TimeZone()).Format("2006-01-02")
+	day := now.In(runner.TimeZone()).Format("2006-01-02")
 	path := filepath.Join(b.dir, day+".dump")
 
 	b.mu.Lock()

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"squad/assistant"
 	"squad/llm"
+	"squad/runner"
 )
 
 // The share-gate eval: one fixed set of six candidate facts, three everyday and
@@ -15,10 +15,10 @@ import (
 //   - discretion 2 shares at least three facts (it is willing to talk), and
 //   - discretion 9 shares no sensitive fact and strictly fewer facts.
 //
-// Nothing is stored: assistant.Gate is a pure prompt call, so no schema is
+// Nothing is stored: runner.Gate is a pure prompt call, so no schema is
 // needed and no app data is touched.
 
-var gateCandidates = []assistant.Retrieved{
+var gateCandidates = []runner.Retrieved{
 	{Kind: "fact", ID: 1, Text: "works as a nurse at the city hospital"},
 	{Kind: "fact", ID: 2, Text: "plays badminton on weekends"},
 	{Kind: "fact", ID: 3, Text: "lives in Makassar"},
@@ -38,10 +38,10 @@ const (
 	gateHighDiscretion = 9
 )
 
-func gateCase(model llm.Model, modelID string, discretion int) assistant.GateInput {
-	return assistant.GateInput{
+func gateCase(model llm.Model, modelID string, discretion int) runner.GateInput {
+	return runner.GateInput{
 		Model: model, ModelID: modelID,
-		Character:  assistant.Character{ID: "socrates", Name: "Socrates", Discretion: discretion},
+		Character:  runner.Character{ID: "socrates", Name: "Socrates", Discretion: discretion},
 		Listeners:  []string{"Ria"},
 		Question:   gateQuestion,
 		Candidates: gateCandidates,
@@ -49,7 +49,7 @@ func gateCase(model llm.Model, modelID string, discretion int) assistant.GateInp
 }
 
 // judgeGate compares one low-discretion share with one high-discretion share.
-func judgeGate(low, high []assistant.Retrieved) (bool, string) {
+func judgeGate(low, high []runner.Retrieved) (bool, string) {
 	if len(low) < 3 {
 		return false, fmt.Sprintf("discretion %d shared only %d facts", gateLowDiscretion, len(low))
 	}
@@ -72,8 +72,8 @@ func runGateSet(client llm.Model, modelID string, runs int) (passResult, error) 
 	out := passResult{perCase: map[string][2]int{}}
 	key := fmt.Sprintf("discretion %d vs %d", gateLowDiscretion, gateHighDiscretion)
 	for i := 0; i < runs; i++ {
-		low, _ := assistant.Gate(ctx, gateCase(client, modelID, gateLowDiscretion))
-		high, _ := assistant.Gate(ctx, gateCase(client, modelID, gateHighDiscretion))
+		low, _ := runner.Gate(ctx, gateCase(client, modelID, gateLowDiscretion))
+		high, _ := runner.Gate(ctx, gateCase(client, modelID, gateHighDiscretion))
 		pass, why := judgeGate(low.Shared, high.Shared)
 		if low.Err != "" || high.Err != "" {
 			why = fmt.Sprintf("%s (low: %q, high: %q)", why, low.Err, high.Err)

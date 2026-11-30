@@ -4,20 +4,22 @@ import (
 	"bufio"
 	"context"
 	"embed"
-	"encoding/json"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
+	"squad/daily"
 	"strings"
 	"time"
 
-	"squad/assistant"
+	"squad/agents"
 	"squad/backup"
 	"squad/character"
 	"squad/llm"
+	"squad/runner"
 	"squad/server"
 	"squad/store"
 	"squad/tools"
@@ -27,7 +29,17 @@ import (
 var webFS embed.FS
 
 // Stateless: the tools themselves keep no state (store-backed tools arrive in L-2).
-var toolRegistry = tools.New()
+// toolRegistry is the shared tools plus each capability's own.
+var toolRegistry = func() *tools.Registry {
+	r := tools.New()
+	daily.Register(r)
+	return r
+}()
+
+// jobsModel runs the background work (room share gate, day close, summary,
+// character drafts) on OpenCode, whichever agents are installed.
+// settings.jobs_model overrides it.
+const jobsModel = "claude-haiku-5-5"
 
 func main() {
 	loadDotEnv(".env")
@@ -39,15 +51,16 @@ func main() {
 		log.Fatal("DATABASE_URL is not set (see .env.example)")
 	}
 
-	raw, err := os.ReadFile("characters.json")
+	builtin, err := agents.Builtin[character.Character]()
 	if err != nil {
 		log.Fatal(err)
 	}
-	var list []character.Character
-	if err := json.Unmarshal(raw, &list); err != nil {
-		log.Fatal("characters.json: ", err)
+	market, err := agents.Marketplace[character.Character]()
+	if err != nil {
+		log.Fatal(err)
 	}
-	if err := character.Validate(list, toolRegistry); err != nil {
+	// Every shipped agent installed at once must still be a valid roster.
+	if err := character.Validate(append(slices.Clone(builtin), market...), toolRegistry); err != nil {
 		log.Fatal(err)
 	}
 
@@ -57,7 +70,7 @@ func main() {
 	}
 	defer db.Close()
 
-	chars, err := character.Load(context.Background(), list, toolRegistry, db)
+	chars, err := character.Load(context.Background(), builtin, market, toolRegistry, db)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -68,11 +81,11 @@ func main() {
 	var embedder llm.Embedder
 	if url := os.Getenv("EMBEDDINGS_URL"); url != "" {
 		embedder = llm.NewOpenAIEmbeddings(url, "ollama", envOr("EMBEDDINGS_MODEL", "bge-m3"), 1024)
-		go (&assistant.EmbedWorker{Store: db, Embedder: embedder}).Run(context.Background())
+		go (&runner.EmbedWorker{Store: db, Embedder: embedder}).Run(context.Background())
 	}
 
 	backup := backup.New(backup.Dir)
-	runner := assistant.New(assistant.Config{
+	turns := runner.New(runner.Config{
 		Store: db,
 		Tools: toolRegistry,
 		Models: map[string]llm.Model{
@@ -83,29 +96,35 @@ func main() {
 		Embedder:   embedder,
 		Memory:     character.Memory(chars, db),
 		Profile:    character.ProfilePrompt,
-		GateModel:  chars.AssistantModel(),
-		Settings:   func(ctx context.Context) assistant.Settings { return assistant.LoadSettings(ctx, db) },
-		Now:        assistant.Now,
-		Location:   assistant.TimeZone(),
-		BeforeTurn: func(ctx context.Context) { backup.Maybe(ctx, assistant.Now()) },
+		JobsModel:  jobsModel,
+		DayContext: daily.DayContext(db),
+		Settings:   func(ctx context.Context) runner.Settings { return runner.LoadSettings(ctx, db) },
+		Now:        runner.Now,
+		Location:   runner.TimeZone(),
+		BeforeTurn: func(ctx context.Context) { backup.Maybe(ctx, runner.Now()) },
 	})
 
-	var engine *assistant.Engine
-	if c, ok := chars.Get(character.AssistantID); ok {
-		provider, model, err := character.ResolveModel(c, "")
-		if err != nil {
-			log.Fatal(err)
+	settings := func(ctx context.Context) runner.Settings { return runner.LoadSettings(ctx, db) }
+	// The daily agent, read on every use: it can be installed and uninstalled
+	// while the app runs.
+	dailyAgent := func() (runner.Character, bool) {
+		c, ok := chars.Daily()
+		if !ok {
+			return runner.Character{}, false
 		}
-		engine = &assistant.Engine{
-			Store: db, Runner: runner, Now: assistant.Now, MemoryEnabled: chars.MemoryEnabled,
-			Char:    character.ToAssistant(c, provider, model),
-			Setting: func(ctx context.Context) assistant.Settings { return assistant.LoadSettings(ctx, db) },
-			Before:  func(ctx context.Context, now time.Time) { backup.Maybe(ctx, now) },
-		}
+		provider, model, _ := character.ResolveModel(c, "") // "" is always the default: no error
+		return character.ToAssistant(c, provider, model), true
 	}
+	// The day close always runs: it keeps every character's memory.
+	closer := &runner.Closer{
+		Store: db, Runner: turns, Setting: settings, MemoryEnabled: chars.MemoryEnabled,
+		Before: func(ctx context.Context, now time.Time) { backup.Maybe(ctx, now) },
+	}
+	engine := &daily.Engine{Store: db, Runner: turns, Now: runner.Now, Setting: settings, Daily: dailyAgent}
 
 	mux := http.NewServeMux()
-	server.New(chars, db, runner, engine).Routes(mux)
+	server.New(chars, db, turns, engine, closer).Routes(mux)
+	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 
 	if os.Getenv("DEV") != "" {
 		// `make dev` proxies the UI to Vite so edits hot-reload at one URL;

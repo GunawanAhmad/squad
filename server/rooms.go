@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"squad/assistant"
 	"squad/character"
+	"squad/runner"
 	"squad/store"
 )
 
@@ -180,7 +180,7 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	members := make([]assistant.Member, 0, len(room.Members))
+	members := make([]runner.Member, 0, len(room.Members))
 	for _, id := range room.Members {
 		c, ok := s.roster.Get(id)
 		if !ok {
@@ -192,19 +192,19 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		members = append(members, assistant.Member{
+		members = append(members, runner.Member{
 			ID: c.ID, Name: c.Name, Character: character.ToAssistant(c, provider, model),
 		})
 	}
 
 	stream := newStream(w)
-	err := s.runner.RoomTurn(r.Context(), assistant.RoomRequest{
+	err := s.runner.RoomTurn(r.Context(), runner.RoomRequest{
 		Room: room, Members: members, Input: req.Content,
 	}, stream.event)
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("room %s: %v", room.ID, err)
-			stream.send(assistant.Event{Type: "error", Message: err.Error()})
+			stream.send(runner.Event{Type: "error", Message: err.Error()})
 		}
 		return
 	}

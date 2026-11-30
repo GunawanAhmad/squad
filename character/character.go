@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"squad/assistant"
+	"squad/runner"
 	"squad/tools"
 )
 
@@ -22,6 +22,10 @@ type Character struct {
 	Model    string          `json:"model"`
 	Models   []string        `json:"models"` // optional picker choices (see Choice); must include the default
 	Tools    []string        `json:"tools"`
+	// Daily marks the agent that keeps the user's day: one thread per day,
+	// check-ins, and the task, activity and reminder tools. Only agents shipped
+	// in agents/ may set it, and at most one is in the roster at a time.
+	Daily bool `json:"daily,omitempty"`
 	// Context is this character's own memory stack: "memory" (default) means
 	// profile.md plus its own core facts and pre-retrieval; "none" means none.
 	// Memory is never shared between characters.
@@ -31,7 +35,7 @@ type Character struct {
 	Discretion *int `json:"discretion"`
 }
 
-// DefaultDiscretion applies when characters.json does not set one.
+// DefaultDiscretion applies when an agent does not set one.
 const DefaultDiscretion = 5
 
 // DiscretionOf returns the character's discretion, or the default.
@@ -42,12 +46,9 @@ func DiscretionOf(c Character) int {
 	return *c.Discretion
 }
 
-// AssistantID is the one character with daily threads and domain tools.
-const AssistantID = "assistant"
-
 // WebTools are the only tools that read the outside world. Personas get these
 // plus MemoryTools (their own memory only); they never get the daily-domain
-// tools. The assistant may use them too; every character's turn loop refuses
+// tools. The daily agent may use them too; every character's turn loop refuses
 // memory writes after a web read (D3).
 var WebTools = []string{"web_search", "fetch_url"}
 
@@ -58,19 +59,20 @@ var MemoryTools = []string{"remember", "forget", "recall"}
 // ToAssistant maps a configured character to the turn runner's view.
 // Every turn request (1:1, daily, room) goes through here so a new field is
 // wired in one place.
-func ToAssistant(c Character, provider, model string) assistant.Character {
-	return assistant.Character{
+func ToAssistant(c Character, provider, model string) runner.Character {
+	return runner.Character{
 		ID: c.ID, Name: c.Name, Provider: provider, Model: model, Persona: c.Persona,
-		Tools: c.Tools, Context: c.Context, Daily: c.ID == AssistantID,
+		Tools: c.Tools, Context: c.Context, Daily: c.Daily,
 		Discretion: DiscretionOf(c),
 	}
 }
 
-// Validate keeps the config honest at startup: known tools, the
-// personas that cannot write the user's day,
-// a valid context setting, and a picker that includes the default model.
+// Validate keeps the roster honest: known tools, the personas that cannot
+// write the user's day, at most one daily agent, a valid context setting, and
+// a picker that includes the default model.
 func Validate(list []Character, reg *tools.Registry) error {
 	seen := map[string]bool{}
+	daily := ""
 	for _, c := range list {
 		if c.ID == "" || c.Name == "" {
 			return fmt.Errorf("character %q: id and name are required", c.ID)
@@ -79,13 +81,19 @@ func Validate(list []Character, reg *tools.Registry) error {
 			return fmt.Errorf("character %q: duplicate id", c.ID)
 		}
 		seen[c.ID] = true
+		if c.Daily {
+			if daily != "" {
+				return fmt.Errorf("character %q: %q already keeps the day; only one daily agent at a time", c.ID, daily)
+			}
+			daily = c.ID
+		}
 		for _, t := range c.Tools {
 			if !reg.Has(t) {
 				return fmt.Errorf("character %q: unknown tool %q", c.ID, t)
 			}
 			// Personas may read the web and keep their own memory; they never
-			// get the daily-domain tools (that is the assistant's day).
-			if c.ID != AssistantID && !slices.Contains(WebTools, t) && !slices.Contains(MemoryTools, t) {
+			// get the daily-domain tools (that is the daily agent's job).
+			if !c.Daily && !slices.Contains(WebTools, t) && !slices.Contains(MemoryTools, t) {
 				return fmt.Errorf("character %q: personas get no domain tool %q", c.ID, t)
 			}
 		}

@@ -10,19 +10,20 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"strconv"
+	"squad/daily"
+	"squad/httpx"
 	"strings"
 	"time"
 
-	"squad/assistant"
 	"squad/character"
+	"squad/runner"
 	"squad/store"
 )
 
 // apiStore is the store surface the HTTP handlers use. *store.Store satisfies
 // it; handler tests use an in-memory implementation.
 type apiStore interface {
-	assistant.Store
+	runner.Store
 	GetConversation(ctx context.Context, id string) (store.Conversation, error)
 	ListConversations(ctx context.Context, characterID string, limit int) ([]store.Conversation, error)
 	Messages(ctx context.Context, conversationID string, after int64, limit int) ([]store.Message, error)
@@ -47,39 +48,42 @@ type Server struct {
 	db        apiStore
 	records   *store.Store // nullable in conversation-only tests
 	memoryDir string       // memory/ (tests use a temp dir)
-	runner    *assistant.Runner
-	engine    *assistant.Engine // check-in engine; nil without an assistant character
-	now       func() time.Time  // injectable clock for tests
+	runner    *runner.Runner
+	engine    *daily.Engine    // the daily agent's check-ins; nil in tests that do not poll
+	closer    *runner.Closer   // the day close for every character; nil in tests that do not poll
+	now       func() time.Time // injectable clock for tests
 }
 
-// New serves the API for chars, backed by db. engine may be nil (no assistant character).
-func New(chars *character.Roster, db *store.Store, runner *assistant.Runner, engine *assistant.Engine) *Server {
-	return &Server{roster: chars, db: db, records: db, runner: runner, engine: engine}
+// New serves the API for chars, backed by db. engine and closer drive the
+// poll (/api/assistant/due); either may be nil when nothing polls.
+func New(chars *character.Roster, db *store.Store, turns *runner.Runner, engine *daily.Engine, closer *runner.Closer) *Server {
+	return &Server{roster: chars, db: db, records: db, runner: turns, engine: engine, closer: closer}
 }
 
 // settings is settings.tz and the day boundary; records is nil in tests.
-func (s *Server) settings(ctx context.Context) assistant.Settings {
+func (s *Server) settings(ctx context.Context) runner.Settings {
 	if s.records == nil {
-		return assistant.DefaultSettings()
+		return runner.DefaultSettings()
 	}
-	return assistant.LoadSettings(ctx, s.records)
+	return runner.LoadSettings(ctx, s.records)
 }
 
-// dailyConversation opens (or creates) the thread for the current logical day.
-func (s *Server) dailyConversation(ctx context.Context) (store.Conversation, error) {
+// dailyConversation opens (or creates) the daily agent's thread for the
+// current logical day.
+func (s *Server) dailyConversation(ctx context.Context, agent character.Character) (store.Conversation, error) {
 	set := s.settings(ctx)
-	day := assistant.LogicalDay(s.clock(), set.Loc, set.DayStartsAt)
+	day := runner.LogicalDay(s.clock(), set.Loc, set.DayStartsAt)
 	return s.db.CreateConversation(ctx, store.Conversation{
-		ID: "daily:" + store.DayString(day), CharacterID: character.AssistantID, Day: &day,
+		ID: daily.DailyConversationID(day), CharacterID: agent.ID, Day: &day,
 	})
 }
 
-// clock is the server's wall clock (assistant.Now in production).
+// clock is the server's wall clock (runner.Now in production).
 func (s *Server) clock() time.Time {
 	if s.now != nil {
 		return s.now()
 	}
-	return assistant.Now()
+	return runner.Now()
 }
 
 func (s *Server) Routes(mux *http.ServeMux) {
@@ -89,6 +93,9 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/characters/{id}/draft", s.handleCharacterDraft)
 	mux.HandleFunc("PATCH /api/characters/{id}", s.handleUpdateCharacter)
 	mux.HandleFunc("DELETE /api/characters/{id}", s.handleDeleteCharacter)
+	mux.HandleFunc("GET /api/marketplace", s.handleMarketplace)
+	mux.HandleFunc("POST /api/marketplace/{id}", s.handleInstallAgent)
+	mux.HandleFunc("DELETE /api/marketplace/{id}", s.handleUninstallAgent)
 	mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	mux.HandleFunc("POST /api/conversations/import", s.handleImportConversation)
@@ -103,18 +110,9 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/rooms/{id}", s.handleRenameRoom)
 	mux.HandleFunc("DELETE /api/rooms/{id}", s.handleDeleteRoom)
 
-	mux.HandleFunc("GET /api/assistant/tasks", s.handleListTasks)
-	mux.HandleFunc("PATCH /api/assistant/tasks/{id}", s.handlePatchTask)
-	mux.HandleFunc("DELETE /api/assistant/tasks/{id}", s.handleDeleteTask)
-	mux.HandleFunc("GET /api/assistant/activities", s.handleListActivities)
-	mux.HandleFunc("PATCH /api/assistant/activities/{id}", s.handlePatchActivity)
-	mux.HandleFunc("DELETE /api/assistant/activities/{id}", s.handleDeleteActivity)
-	mux.HandleFunc("GET /api/assistant/reminders", s.handleListReminders)
-	mux.HandleFunc("PATCH /api/assistant/reminders/{id}", s.handlePatchReminder)
-	mux.HandleFunc("DELETE /api/assistant/reminders/{id}", s.handleDeleteReminder)
+	// The Today panel's records are daily.API's (main.go mounts it).
 	mux.HandleFunc("GET /api/assistant/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/assistant/settings", s.handlePutSettings)
-	mux.HandleFunc("POST /api/assistant/undo", s.handleUndo)
 	mux.HandleFunc("GET /api/assistant/due", s.handleDue)
 
 	mux.HandleFunc("GET /api/memory/facts", s.handleListFacts)
@@ -138,11 +136,13 @@ func (s *Server) handleCharacters(w http.ResponseWriter, _ *http.Request) {
 }
 
 // publicCharacter is what the browser sees of a character: no persona or tools.
-// custom marks one made in the app, which the UI may edit and delete.
+// custom marks one made in the app, which the UI may edit and delete;
+// marketplace one the UI may uninstall; daily the one that keeps the day.
 func (s *Server) publicCharacter(c character.Character) map[string]any {
 	return map[string]any{
 		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model), "models": c.Models,
 		"discretion": character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
+		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily,
 	}
 }
 
@@ -156,13 +156,14 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if _, ok := s.roster.Get(req.CharacterID); !ok {
+	c, ok := s.roster.Get(req.CharacterID)
+	if !ok {
 		http.Error(w, "unknown character", http.StatusBadRequest)
 		return
 	}
-	// The assistant has one thread per day (D5); "new chat" means today's.
-	if req.CharacterID == character.AssistantID {
-		conv, err := s.dailyConversation(r.Context())
+	// The daily agent has one thread per day (D5); "new chat" means today's.
+	if c.Daily {
+		conv, err := s.dailyConversation(r.Context(), c)
 		if err != nil {
 			serverError(w, "open today's thread", err)
 			return
@@ -287,7 +288,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stream := newStream(w)
-	res, err := s.runner.Turn(r.Context(), assistant.TurnRequest{
+	res, err := s.runner.Turn(r.Context(), runner.TurnRequest{
 		ConversationID: conv.ID,
 		Character:      character.ToAssistant(c, provider, model),
 		Input:          req.Content,
@@ -296,7 +297,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("chat %s: %v", conv.ID, err)
-			stream.send(assistant.Event{Type: "error", Message: err.Error()})
+			stream.send(runner.Event{Type: "error", Message: err.Error()})
 		}
 		return
 	}
@@ -388,7 +389,7 @@ func newStream(w http.ResponseWriter) *ndjsonStream {
 	return &ndjsonStream{enc: json.NewEncoder(w), rc: http.NewResponseController(w)}
 }
 
-func (s *ndjsonStream) event(e assistant.Event) { s.send(e) }
+func (s *ndjsonStream) event(e runner.Event) { s.send(e) }
 
 func (s *ndjsonStream) send(e any) {
 	if s.broken {
@@ -444,25 +445,11 @@ func newConversationID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func queryInt(r *http.Request, key string, def int) int {
-	raw := r.URL.Query().Get(key)
-	if raw == "" {
-		return def
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil {
-		return def
-	}
-	return n
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func serverError(w http.ResponseWriter, what string, err error) {
-	log.Printf("%s: %v", what, err)
-	http.Error(w, "internal error", http.StatusInternalServerError)
-}
+// The JSON helpers are shared with the capability packages (httpx).
+var (
+	writeJSON   = httpx.WriteJSON
+	serverError = httpx.ServerError
+	queryInt    = httpx.QueryInt
+	pathInt     = httpx.PathInt
+	recordError = httpx.RecordError
+)

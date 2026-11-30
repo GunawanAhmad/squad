@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"squad/assistant"
 	"squad/character"
 	"squad/llm"
+	"squad/runner"
 	"squad/store"
 	"squad/tools"
 )
@@ -278,7 +278,7 @@ func testServer(steps ...llm.FakeStep) (*Server, *memStore, *llm.Fake) {
 	})
 	fake := llm.NewFake(steps...)
 	st := newMemStore()
-	runner := assistant.New(assistant.Config{
+	turns := runner.New(runner.Config{
 		Store: st, Tools: reg,
 		Models: map[string]llm.Model{
 			string(llm.OpenCodeProvider): fake,
@@ -297,7 +297,7 @@ func testServer(steps ...llm.FakeStep) (*Server, *memStore, *llm.Fake) {
 			ID: "claude-char", Name: "Claude", Provider: "claude", Model: "opus", Persona: "You are Claude.",
 		},
 	}, tools.New())
-	return &Server{roster: chars, db: st, runner: runner}, st, fake
+	return &Server{roster: chars, db: st, runner: turns}, st, fake
 }
 
 func (s *Server) handler() http.Handler {

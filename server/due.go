@@ -9,16 +9,23 @@ import (
 	"squad/store"
 )
 
-// handleDue is the lazy scheduler (D4). The poll gets its answer from the
-// database immediately; the check-in turn runs in the background so a slow
+// handleDue is the lazy scheduler (D4). Each poll claims what is due — the
+// day close for every character (runner.Closer) and, while a daily agent is
+// installed, its reminders and check-ins (daily.Engine) — answers from the
+// database immediately, and runs the model work in the background so a slow
 // model never stalls the page. Two tabs polling at once cannot double-send:
 // the checkins primary key decides, and only one turn runs at a time.
 func (s *Server) handleDue(w http.ResponseWriter, r *http.Request) {
-	if s.engine == nil {
-		http.Error(w, "assistant is not configured", http.StatusServiceUnavailable)
+	if s.engine == nil || s.closer == nil {
+		http.Error(w, "the scheduler is not configured", http.StatusServiceUnavailable)
 		return
 	}
 	now := s.clock()
+	closing, err := s.closer.Decide(r.Context(), now)
+	if err != nil {
+		serverError(w, "due", err)
+		return
+	}
 	plan, err := s.engine.Decide(r.Context(), now)
 	if err != nil {
 		serverError(w, "due", err)
@@ -49,13 +56,14 @@ func (s *Server) handleDue(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	// Close jobs and the summary run separately: a slow job must never delay
-	// the check-in.
-	if len(plan.Close) > 0 || plan.Summary {
+	// The close and the summary run apart from the check-in: a slow job must
+	// never delay it.
+	if len(closing.Close) > 0 || plan.Summary {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
 			defer cancel()
-			s.engine.ExecuteJobs(ctx, plan)
+			s.closer.ExecuteJobs(ctx, closing)
+			s.engine.ExecuteSummary(ctx, plan)
 		}()
 	}
 }

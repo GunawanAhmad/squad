@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"squad/daily"
 	"strconv"
 	"strings"
 	"time"
@@ -206,7 +207,7 @@ func matchArg(key string, got json.RawMessage, want string, lookupID func(int64)
 		wantN, _ := strconv.Atoi(want)
 		return n == wantN
 	case "at":
-		t, err := tools.ParseReminderAt(text, evalNow, evalLoc)
+		t, err := daily.ParseReminderAt(text, evalNow, evalLoc)
 		if err != nil {
 			return false
 		}

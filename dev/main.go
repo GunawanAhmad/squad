@@ -1,6 +1,6 @@
 // Command dev is the local hot-reload loop: Vite serves the UI with hot module
 // reload, and the Go server is rebuilt and restarted when Go sources, SQL
-// migrations, characters.json or .env change. `make dev` runs it; the Go server
+// migrations, agents/*.json or .env change. `make dev` runs it; the Go server
 // proxies everything but /api to Vite, so http://127.0.0.1:8080 is the only URL
 // to open. Ctrl+C stops both children; the compose services stay up.
 package main
@@ -143,15 +143,18 @@ var skipDir = map[string]bool{
 	"frontend": true, "backups": true, "searxng": true, "docs": true,
 }
 
-// watched is what a restart needs: Go sources, the embedded migrations, the
-// character list and secrets read at startup. Everything else is Vite's or the
-// database's.
-func watched(name string) bool {
-	switch name {
-	case "go.mod", "go.sum", "characters.json", ".env":
+// watched is what a restart needs: Go sources, the embedded migrations and
+// agents, and secrets read at startup. Everything else is Vite's or the
+// database's. path is relative to the repo root.
+func watched(path string) bool {
+	switch path {
+	case "go.mod", "go.sum", ".env":
 		return true
 	}
-	return strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".sql")
+	if strings.HasPrefix(path, "agents/") && strings.HasSuffix(path, ".json") {
+		return true
+	}
+	return strings.HasSuffix(path, ".go") || strings.HasSuffix(path, ".sql")
 }
 
 func snapshot() (map[string]stamp, error) {
@@ -166,7 +169,7 @@ func snapshot() (map[string]stamp, error) {
 			}
 			return nil
 		}
-		if !watched(d.Name()) {
+		if !watched(filepath.ToSlash(path)) {
 			return nil
 		}
 		info, err := d.Info()
@@ -308,7 +311,7 @@ func (s *supervisor) watch(ctx context.Context, ui *process) error {
 	if err != nil {
 		return err
 	}
-	say("dev", dim, "watching %d files (.go, .sql, characters.json, .env)", len(prev))
+	say("dev", dim, "watching %d files (.go, .sql, agents/*.json, .env)", len(prev))
 
 	tick := time.NewTicker(pollEvery)
 	defer tick.Stop()

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"squad/assistant"
 	"squad/character"
+	"squad/runner"
 	"squad/store"
 	"squad/tools"
 )
@@ -215,7 +215,7 @@ func (s *Server) handleMemorySearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := s.settings(r.Context())
-	day := assistant.LogicalDay(s.clock(), settings.Loc, settings.DayStartsAt)
+	day := runner.LogicalDay(s.clock(), settings.Loc, settings.DayStartsAt)
 	var from, to *time.Time
 	if v := q.Get("from"); v != "" {
 		d, err := tools.ParseDay(v, day)
@@ -291,12 +291,12 @@ func (s *Server) handleForgetDay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := s.settings(r.Context())
-	day, err := tools.ParseDay(r.PathValue("day"), assistant.LogicalDay(s.clock(), settings.Loc, settings.DayStartsAt))
+	day, err := tools.ParseDay(r.PathValue("day"), runner.LogicalDay(s.clock(), settings.Loc, settings.DayStartsAt))
 	if err != nil {
 		recordError(w, err)
 		return
 	}
-	from := assistant.At(day, settings.DayStartsAt, settings.Loc)
+	from := runner.At(day, settings.DayStartsAt, settings.Loc)
 	to := from.AddDate(0, 0, 1)
 	n, err := s.records.ForgetDay(r.Context(), characterID, day, from, to)
 	if err != nil {

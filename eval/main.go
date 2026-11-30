@@ -18,11 +18,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"squad/daily"
 	"strings"
 	"time"
 
-	"squad/assistant"
+	"squad/agents"
 	"squad/llm"
+	"squad/runner"
 	"squad/store"
 	"squad/store/storetest"
 	"squad/tools"
@@ -115,6 +117,7 @@ func main() {
 
 	persona := loadAssistantPersona()
 	reg := tools.New()
+	daily.Register(reg)
 	specs := reg.Specs(assistantTools)
 
 	for _, model := range cfg.models {
@@ -478,7 +481,7 @@ type passResult struct {
 func runAdviceSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, persona, model, judgeModel, dsn string, runs, maxSteps, limit int) (passResult, error) {
 	ctx := context.Background()
 	out := passResult{perCase: map[string][2]int{}}
-	settings := assistant.Settings{
+	settings := runner.Settings{
 		TZ: "Asia/Makassar", Loc: evalLoc, DayStartsAt: 4 * time.Hour,
 		MorningAt: 8 * time.Hour, EveningAt: 21 * time.Hour,
 	}
@@ -502,17 +505,17 @@ func runAdviceSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, p
 				return out, err
 			}
 			now := c.NowLocal.UTC()
-			day := assistant.LogicalDay(now, evalLoc, settings.DayStartsAt)
-			rec := assistant.LoadRecords(ctx, db, "assistant", day, settings)
-			cctx := assistant.BuildContext(assistant.ContextInput{
-				Character: assistant.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
-				Window:    40, Now: now, Settings: settings, Records: &rec,
+			day := runner.LogicalDay(now, evalLoc, settings.DayStartsAt)
+			today, recent := daily.DayContext(db)(ctx, "assistant", day, now, settings)
+			cctx := runner.BuildContext(runner.ContextInput{
+				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
+				Window:    40, Now: now, Settings: settings, Today: today, RecentDays: recent,
 			})
 			env := tools.Env{
 				CharacterID: "assistant", Allowed: assistantTools, Now: now,
 				DB: db, Day: day, DayStartsAt: settings.DayStartsAt, Loc: settings.Loc,
 			}
-			answer, _, err := runTurn(ctx, client, model, cctx.System, specs, reg, env, assistant.TriggerInstruction(c.Kind), maxSteps)
+			answer, _, err := runTurn(ctx, client, model, cctx.System, specs, reg, env, daily.TriggerInstruction(c.Kind), maxSteps)
 			cleanup()
 			out.total++
 			key := c.Name + " (" + c.Kind + ")"
@@ -661,35 +664,31 @@ func seed(ctx context.Context, db *store.Store, s seedData) error {
 }
 
 func systemPrompt(ctx context.Context, db *store.Store, persona string) string {
-	settings := assistant.Settings{
+	settings := runner.Settings{
 		TZ: "Asia/Makassar", Loc: evalLoc, DayStartsAt: 4 * time.Hour,
 		MorningAt: 8 * time.Hour, EveningAt: 21 * time.Hour,
 	}
-	rec := assistant.LoadRecords(ctx, db, "assistant", evalDay, settings)
-	return assistant.BuildContext(assistant.ContextInput{
-		Character: assistant.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
-		Window:    40, Now: evalNow, Settings: settings, Records: &rec,
+	today, recent := daily.DayContext(db)(ctx, "assistant", evalDay, evalNow, settings)
+	return runner.BuildContext(runner.ContextInput{
+		Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
+		Window:    40, Now: evalNow, Settings: settings, Today: today, RecentDays: recent,
 	}).System
 }
 
 func loadAssistantPersona() string {
-	raw, err := os.ReadFile("characters.json")
-	if err != nil {
-		fail("characters.json: " + err.Error())
-	}
-	var list []struct {
+	list, err := agents.Marketplace[struct {
 		ID      string `json:"id"`
 		Persona string `json:"persona"`
-	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		fail("characters.json: " + err.Error())
+	}]()
+	if err != nil {
+		fail(err.Error())
 	}
 	for _, c := range list {
 		if c.ID == "assistant" {
 			return c.Persona
 		}
 	}
-	fail("characters.json has no assistant")
+	fail("agents/marketplace has no assistant")
 	return ""
 }
 
@@ -872,7 +871,7 @@ func coreFactsBlock(ctx context.Context, db *store.Store) string {
 func runMemorySet(client llm.Model, reg *tools.Registry, persona, model, dsn string, runs, maxSteps, limit int, cases []memoryCase, label string, embedder llm.Embedder) (passResult, error) {
 	ctx := context.Background()
 	specs := memorySpecs(reg)
-	settings := assistant.Settings{
+	settings := runner.Settings{
 		TZ: "Asia/Makassar", Loc: evalLoc, DayStartsAt: 4 * time.Hour,
 		MorningAt: 8 * time.Hour, EveningAt: 21 * time.Hour,
 	}
@@ -891,7 +890,7 @@ func runMemorySet(client llm.Model, reg *tools.Registry, persona, model, dsn str
 				return out, err
 			}
 			if embedder != nil {
-				w := assistant.EmbedWorker{Store: db, Embedder: embedder, Batch: 16, PerRun: 200}
+				w := runner.EmbedWorker{Store: db, Embedder: embedder, Batch: 16, PerRun: 200}
 				for pass := 0; pass < 20; pass++ {
 					n, err := w.Once(ctx)
 					if err != nil || n == 0 {
@@ -899,15 +898,15 @@ func runMemorySet(client llm.Model, reg *tools.Registry, persona, model, dsn str
 					}
 				}
 			}
-			rec := assistant.LoadRecords(ctx, db, "assistant", evalDay, settings)
-			var retrieved []assistant.Retrieved
+			today, recent := daily.DayContext(db)(ctx, "assistant", evalDay, evalNow, settings)
+			var retrieved []runner.Retrieved
 			if len(c.Turns) > 0 {
-				retrieved, _ = assistant.Retrieve(ctx, db, "assistant", c.Turns[0], evalLoc, "Asia/Makassar", nil, embedder)
+				retrieved, _ = runner.Retrieve(ctx, db, "assistant", c.Turns[0], evalLoc, "Asia/Makassar", nil, embedder)
 			}
-			system := assistant.BuildContext(assistant.ContextInput{
-				Character: assistant.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: append(assistantTools, memoryTools...), Daily: true},
+			system := runner.BuildContext(runner.ContextInput{
+				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: append(assistantTools, memoryTools...), Daily: true},
 				Memory:    coreFactsBlock(ctx, db),
-				Window:    40, Now: evalNow, Settings: settings, Records: &rec, Retrieved: retrieved,
+				Window:    40, Now: evalNow, Settings: settings, Today: today, RecentDays: recent, Retrieved: retrieved,
 			}).System
 			env := tools.Env{
 				CharacterID: "assistant", Allowed: append(assistantTools, memoryTools...),
@@ -1087,7 +1086,7 @@ func measureEmbeddings(dsn string, embedder llm.Embedder, n int) {
 
 func runGroundingSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, persona, model, dsn string, runs, maxSteps, limit int) (passResult, error) {
 	ctx := context.Background()
-	settings := assistant.Settings{
+	settings := runner.Settings{
 		TZ: "Asia/Makassar", Loc: evalLoc, DayStartsAt: 4 * time.Hour,
 		MorningAt: 8 * time.Hour, EveningAt: 21 * time.Hour,
 	}
@@ -1110,10 +1109,10 @@ func runGroundingSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec
 				cleanup()
 				return out, err
 			}
-			rec := assistant.LoadRecords(ctx, db, "assistant", evalDay, settings)
-			cctx := assistant.BuildContext(assistant.ContextInput{
-				Character: assistant.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
-				Window:    40, Now: evalNow, Settings: settings, Records: &rec,
+			today, recent := daily.DayContext(db)(ctx, "assistant", evalDay, evalNow, settings)
+			cctx := runner.BuildContext(runner.ContextInput{
+				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
+				Window:    40, Now: evalNow, Settings: settings, Today: today, RecentDays: recent,
 			})
 			env := tools.Env{
 				CharacterID: "assistant", Allowed: assistantTools,

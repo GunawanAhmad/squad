@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,9 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"squad/assistant"
 	"squad/character"
-	"squad/llm"
+	"squad/runner"
 	"squad/store"
 )
 
@@ -119,7 +119,7 @@ type draftRequest struct {
 	Tools       []string `json:"tools"`
 }
 
-// handleDraftCharacter asks the assistant's model for a character from a
+// handleDraftCharacter asks the jobs model for a character from a
 // description. Nothing is saved: the user reviews the draft first.
 func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 	var req draftRequest
@@ -136,7 +136,11 @@ func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	model, modelID, err := s.draftModel()
+	if s.runner == nil {
+		http.Error(w, "no model to draft with", http.StatusServiceUnavailable)
+		return
+	}
+	model, modelID, err := s.runner.JobsModel(s.settings(r.Context()))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
@@ -154,7 +158,7 @@ func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 		"Voice: pitch 0.5-2, rate 0.5-1.5, blipFrequency 100-900 (a high, light voice has higher numbers).\n"+
 		dollPrompt(),
 		desc, tools)
-	raw, _, err := assistant.CallStructured(r.Context(), assistant.StructuredSpec{
+	raw, _, err := runner.CallStructured(r.Context(), runner.StructuredSpec{
 		Model: model, ModelID: modelID, System: draftSystem, Prompt: prompt, Schema: draftSchema, Session: "character-draft",
 	})
 	if err != nil {
@@ -169,31 +173,25 @@ func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Tools = req.Tools
-	d.Model = ""
+	d.Model = s.defaultModel(r.Context())
 	d.Discretion = min(max(d.Discretion, 0), 10)
 	d.normalize()
-	if c, ok := s.roster.Get(character.AssistantID); ok {
-		d.Model = character.Choice(c.Provider, c.Model)
-	}
 	writeJSON(w, http.StatusOK, d)
 }
 
-// draftModel is the assistant's default model: it drafts characters the same
-// way it runs the share gate and the day close.
-func (s *Server) draftModel() (llm.Model, string, error) {
-	c, ok := s.roster.Get(character.AssistantID)
-	if !ok || s.runner == nil {
-		return nil, "", errors.New("no assistant model to draft with")
+// defaultModel is what a new character runs on unless the user picks another:
+// the jobs model when some character offers it, else the first choice.
+func (s *Server) defaultModel(ctx context.Context) string {
+	choices := s.modelChoices()
+	if s.runner != nil {
+		if _, id, err := s.runner.JobsModel(s.settings(ctx)); err == nil && slices.Contains(choices, id) {
+			return id
+		}
 	}
-	provider := c.Provider
-	if provider == "" {
-		provider = string(llm.OpenCodeProvider)
+	if len(choices) > 0 {
+		return choices[0]
 	}
-	m, ok := s.runner.Model(llm.Provider(provider))
-	if !ok {
-		return nil, "", fmt.Errorf("no model adapter for %q", provider)
-	}
-	return m, c.Model, nil
+	return ""
 }
 
 // handleCreateCharacter saves a reviewed draft as a new character.
@@ -203,7 +201,7 @@ func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	c, err := s.buildCharacter(d)
+	c, err := s.buildCharacter(r.Context(), d)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -265,7 +263,7 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	c, err := s.buildCharacter(d)
+	c, err := s.buildCharacter(r.Context(), d)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -289,10 +287,23 @@ func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.notInRooms(w, r, c, "delete those rooms first") {
+		return
+	}
+	if err := s.roster.Remove(r.Context(), c.ID); err != nil {
+		serverError(w, "delete character", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// notInRooms refuses, writing the error itself, to take out a character that
+// a room still lists as a member.
+func (s *Server) notInRooms(w http.ResponseWriter, r *http.Request, c character.Character, fix string) bool {
 	rooms, err := s.db.ListRooms(r.Context())
 	if err != nil {
 		serverError(w, "list rooms", err)
-		return
+		return false
 	}
 	var in []string
 	for _, room := range rooms {
@@ -301,14 +312,10 @@ func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(in) > 0 {
-		http.Error(w, fmt.Sprintf("%s is in %s; delete those rooms first", c.Name, strings.Join(in, ", ")), http.StatusConflict)
-		return
+		http.Error(w, fmt.Sprintf("%s is in %s; %s", c.Name, strings.Join(in, ", "), fix), http.StatusConflict)
+		return false
 	}
-	if err := s.roster.Remove(r.Context(), c.ID); err != nil {
-		serverError(w, "delete character", err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return true
 }
 
 // customCharacter resolves {id} to a character made in the app, writing the
@@ -327,7 +334,7 @@ func (s *Server) customCharacter(w http.ResponseWriter, r *http.Request) (charac
 }
 
 // buildCharacter checks a draft and fills in the server-owned fields.
-func (s *Server) buildCharacter(d charDraft) (character.Character, error) {
+func (s *Server) buildCharacter(ctx context.Context, d charDraft) (character.Character, error) {
 	d.normalize()
 	if d.Name == "" || len([]rune(d.Name)) > maxCharName {
 		return character.Character{}, fmt.Errorf("name must be 1-%d characters", maxCharName)
@@ -341,12 +348,10 @@ func (s *Server) buildCharacter(d charDraft) (character.Character, error) {
 	if err := checkPersonaTools(d.Tools); err != nil {
 		return character.Character{}, err
 	}
-	choices := s.modelChoices()
 	if d.Model == "" {
-		if a, ok := s.roster.Get(character.AssistantID); ok {
-			d.Model = character.Choice(a.Provider, a.Model)
-		}
+		d.Model = s.defaultModel(ctx)
 	}
+	choices := s.modelChoices()
 	if !slices.Contains(choices, d.Model) {
 		return character.Character{}, fmt.Errorf("unknown model %q", d.Model)
 	}
@@ -372,8 +377,8 @@ func (s *Server) buildCharacter(d charDraft) (character.Character, error) {
 	}, nil
 }
 
-// checkPersonaTools allows only what every non-assistant character may have:
-// the web and its own memory. The daily tools stay the assistant's.
+// checkPersonaTools allows only what every character made in the app may
+// have: the web and its own memory. The daily tools stay the daily agent's.
 func checkPersonaTools(list []string) error {
 	seen := map[string]bool{}
 	for _, t := range list {

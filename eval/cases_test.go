@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"squad/assistant"
 	"squad/llm"
+	"squad/runner"
 )
 
 func TestMatchArgTaskByIDAndDateDefaults(t *testing.T) {
@@ -60,10 +60,10 @@ func TestGroundingJudgeRejectsWrongNumbersAndUncitedItems(t *testing.T) {
 }
 
 func TestJudgeGateUsesDiscretionBands(t *testing.T) {
-	f := func(ids ...int64) []assistant.Retrieved {
-		var out []assistant.Retrieved
+	f := func(ids ...int64) []runner.Retrieved {
+		var out []runner.Retrieved
 		for _, id := range ids {
-			out = append(out, assistant.Retrieved{Kind: "fact", ID: id})
+			out = append(out, runner.Retrieved{Kind: "fact", ID: id})
 		}
 		return out
 	}

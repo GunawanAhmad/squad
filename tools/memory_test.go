@@ -15,7 +15,7 @@ import (
 
 func TestRememberAndRecall(t *testing.T) {
 	db := storetest.New(t)
-	env, _ := envFor(t, db, "remember", "recall")
+	env, _ := storetest.ToolEnv(t, db, "remember", "recall")
 	ctx := context.Background()
 
 	remembered := runTool(t, env, "remember", `{"text":"prefers short answers","category":"preference","core":true}`)
@@ -57,7 +57,7 @@ func TestRememberAndRecall(t *testing.T) {
 
 func TestRememberSupersedes(t *testing.T) {
 	db := storetest.New(t)
-	env, _ := envFor(t, db, "remember", "recall")
+	env, _ := storetest.ToolEnv(t, db, "remember", "recall")
 	ctx := context.Background()
 
 	old := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -111,7 +111,7 @@ func TestRememberSupersedes(t *testing.T) {
 
 func TestForgetNeedsConfirmationAndHidesTheSource(t *testing.T) {
 	db := storetest.New(t)
-	env, _ := envFor(t, db, "remember", "forget", "recall")
+	env, _ := storetest.ToolEnv(t, db, "remember", "forget", "recall")
 	ctx := context.Background()
 
 	runTool(t, env, "remember", `{"text":"mom is visiting in January","category":"person"}`)
@@ -146,7 +146,7 @@ func TestForgetNeedsConfirmationAndHidesTheSource(t *testing.T) {
 
 func TestMemoryValidation(t *testing.T) {
 	db := storetest.New(t)
-	env, _ := envFor(t, db, "remember", "forget", "recall", "undo")
+	env, _ := storetest.ToolEnv(t, db, "remember", "forget", "recall", "undo")
 	ctx := context.Background()
 
 	cases := []struct {
@@ -189,7 +189,7 @@ func (f fakeEmbedder) Embed(_ context.Context, texts []string) ([][]float32, err
 
 func TestRecallHybridFindsCrossLanguage(t *testing.T) {
 	db := storetest.New(t)
-	env, _ := envFor(t, db, "recall")
+	env, _ := storetest.ToolEnv(t, db, "recall")
 	ctx := context.Background()
 	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := db.CreateConversation(ctx, store.Conversation{ID: "daily:2026-11-01", CharacterID: "assistant", Day: &day}); err != nil {
@@ -219,7 +219,7 @@ func TestRecallHybridFindsCrossLanguage(t *testing.T) {
 
 func TestRememberRecordsToldBy(t *testing.T) {
 	db := storetest.New(t)
-	env, _ := envFor(t, db, "remember")
+	env, _ := storetest.ToolEnv(t, db, "remember")
 	ctx := context.Background()
 
 	env.Speaker = "ria"
@@ -249,7 +249,7 @@ func TestRememberRecordsToldBy(t *testing.T) {
 
 func TestRememberAboutMustBeAParticipant(t *testing.T) {
 	db := storetest.New(t)
-	env, _ := envFor(t, db, "remember")
+	env, _ := storetest.ToolEnv(t, db, "remember")
 	env.FactSubjects = []string{"me", "assistant", "ria"}
 	ctx := context.Background()
 

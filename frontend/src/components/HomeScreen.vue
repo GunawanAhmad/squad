@@ -100,7 +100,7 @@ function members(room: Room) {
             <span class="home-name">
               {{ c.name }}
               <span
-                v-if="c.id === 'assistant' && daily.unread"
+                v-if="c.daily && daily.unread"
                 class="badge"
               >{{ daily.unread }} new</span>
             </span>

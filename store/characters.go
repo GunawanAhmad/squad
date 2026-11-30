@@ -75,3 +75,32 @@ func (s *Store) DeleteCharacter(ctx context.Context, id string) error {
 	}
 	return err
 }
+
+// InstalledAgents returns the ids of the marketplace agents that are installed.
+func (s *Store) InstalledAgents(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM installed_agents ORDER BY installed_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// SetAgentInstalled records a marketplace install or uninstall. Both are
+// idempotent, and neither touches the agent's chats or memory.
+func (s *Store) SetAgentInstalled(ctx context.Context, id string, installed bool) error {
+	q := `DELETE FROM installed_agents WHERE id = $1`
+	if installed {
+		q = `INSERT INTO installed_agents (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`
+	}
+	_, err := s.pool.Exec(ctx, q, id)
+	return err
+}

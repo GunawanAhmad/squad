@@ -53,6 +53,9 @@ type Tool struct {
 	Description string
 	Parameters  map[string]any
 	Run         func(ctx context.Context, env Env, raw string) (Result, error)
+	// Private marks a read of the user's private records or history. Rooms
+	// hide it: its results would bypass the share gate. Writes stay available.
+	Private bool
 }
 
 // Registry is the set of all known tools.
@@ -60,15 +63,12 @@ type Registry struct {
 	tools map[string]*Tool
 }
 
+// New returns the shared tools every agent may use: the web and its own
+// memory. A capability adds its own tools on top (daily.Register).
 func New() *Registry {
 	r := &Registry{tools: map[string]*Tool{}}
 	for _, t := range []*Tool{
 		webSearchTool(), fetchURLTool(),
-		planTasksTool(), updateTaskTool(), completeTaskTool(), listTasksTool(),
-		logActivityTool(), queryActivitiesTool(),
-		overviewTool(), summaryTool(),
-		remindMeTool(), listRemindersTool(), cancelReminderTool(),
-		skipCheckinTool(), undoTool(),
 		rememberTool(), forgetTool(), recallTool(),
 	} {
 		r.tools[t.Name] = t
@@ -79,6 +79,12 @@ func New() *Registry {
 // Add registers a tool (used by tests and later phases).
 func (r *Registry) Add(t *Tool) {
 	r.tools[t.Name] = t
+}
+
+// Private reports whether a tool reads private records (see Tool.Private).
+func (r *Registry) Private(name string) bool {
+	t, ok := r.tools[name]
+	return ok && t.Private
 }
 
 func (r *Registry) Has(name string) bool {
@@ -167,4 +173,33 @@ func fetchURLTool() *Tool {
 			return text(out), err
 		},
 	}
+}
+
+// RecordDay returns the logical day, and fails loudly when a domain tool runs
+// without a store (only possible in tests).
+func RecordDay(env Env) (time.Time, error) {
+	if env.DB == nil {
+		return time.Time{}, fmt.Errorf("records are not available")
+	}
+	if env.Day.IsZero() {
+		return store.Day(env.Now), nil
+	}
+	return env.Day, nil
+}
+
+// RecordToday is the logical day the tool runs in.
+func RecordToday(env Env) time.Time {
+	if env.Day.IsZero() {
+		return store.Day(env.Now)
+	}
+	return env.Day
+}
+
+// MustJSON marshals v, or returns nil when it cannot.
+func MustJSON(v any) json.RawMessage {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return raw
 }

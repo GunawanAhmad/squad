@@ -1,46 +1,54 @@
 package character
 
 import (
-	"encoding/json"
-	"os"
+	"context"
+	"errors"
+	"squad/daily"
 	"strings"
 	"testing"
 	"time"
 
-	"squad/assistant"
+	"squad/agents"
+	"squad/runner"
 	"squad/tools"
 )
 
-func loadCharacters(t *testing.T) []Character {
+// loadAgents returns the shipped agents: built-in ones, then the marketplace.
+func loadAgents(t *testing.T) (builtin, market []Character) {
 	t.Helper()
-	raw, err := os.ReadFile("../characters.json")
+	builtin, err := agents.Builtin[Character]()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var list []Character
-	if err := json.Unmarshal(raw, &list); err != nil {
+	market, err = agents.Marketplace[Character]()
+	if err != nil {
 		t.Fatal(err)
 	}
-	return list
+	return builtin, market
 }
 
-func TestCharactersConfigIsValid(t *testing.T) {
-	list := loadCharacters(t)
-	if err := Validate(list, tools.New()); err != nil {
-		t.Fatalf("characters.json: %v", err)
+func TestShippedAgentsAreValid(t *testing.T) {
+	builtin, market := loadAgents(t)
+	// Everything installed at once must still validate.
+	if err := Validate(append(builtin, market...), allTools()); err != nil {
+		t.Fatalf("agents/: %v", err)
 	}
-
-	var assistant *Character
-	for i := range list {
-		if list[i].ID == AssistantID {
-			assistant = &list[i]
+	for _, c := range builtin {
+		if c.Daily {
+			t.Fatalf("%s keeps the day but is built in; the daily agent is a marketplace install", c.ID)
 		}
 	}
-	if assistant == nil {
-		t.Fatal("no assistant character")
+	var daily *Character
+	for i := range market {
+		if market[i].Daily {
+			daily = &market[i]
+		}
 	}
-	for _, c := range list {
-		if c.ID != AssistantID && len(c.Tools) == 0 {
+	if daily == nil || daily.ID != "assistant" {
+		t.Fatal("the marketplace must offer the assistant as the daily agent (its stored data is keyed by that id)")
+	}
+	for _, c := range append(builtin, market...) {
+		if len(c.Tools) == 0 {
 			t.Fatalf("%s has no tools", c.ID)
 		}
 	}
@@ -49,12 +57,12 @@ func TestCharactersConfigIsValid(t *testing.T) {
 func TestCharactersConfigRejectsBadTools(t *testing.T) {
 	base := func() []Character {
 		return []Character{
-			{ID: "assistant", Name: "A", Model: "m", Tools: []string{"plan_tasks"}},
+			{ID: "assistant", Name: "A", Model: "m", Daily: true, Tools: []string{"plan_tasks"}},
 			// Personas may read the web and keep their own memory.
 			{ID: "ria", Name: "R", Model: "m", Context: "memory", Tools: []string{"web_search", "remember", "forget", "recall"}},
 		}
 	}
-	if err := Validate(base(), tools.New()); err != nil {
+	if err := Validate(base(), allTools()); err != nil {
 		t.Fatalf("baseline should pass: %v", err)
 	}
 
@@ -65,12 +73,13 @@ func TestCharactersConfigRejectsBadTools(t *testing.T) {
 		"old profile context": func(l []Character) { l[1].Context = "profile" },
 		"missing default":     func(l []Character) { l[1].Models = []string{"other"} },
 		"duplicate id":        func(l []Character) { l[1].ID = "assistant" },
+		"two daily agents":    func(l []Character) { l[1].Daily = true },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			list := base()
 			mutate(list)
-			err := Validate(list, tools.New())
+			err := Validate(list, allTools())
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -82,9 +91,9 @@ func TestCharactersConfigRejectsBadTools(t *testing.T) {
 }
 
 func TestAssistantPersonaFitsBudget(t *testing.T) {
-	list := loadCharacters(t)
+	_, market := loadAgents(t)
 	var a Character
-	for _, c := range list {
+	for _, c := range market {
 		if c.ID == "assistant" {
 			a = c
 		}
@@ -96,11 +105,11 @@ func TestAssistantPersonaFitsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cctx := assistant.BuildContext(assistant.ContextInput{
-		Character: assistant.Character{ID: a.ID, Name: a.Name, Persona: a.Persona},
+	cctx := runner.BuildContext(runner.ContextInput{
+		Character: runner.Character{ID: a.ID, Name: a.Name, Persona: a.Persona},
 		Window:    10,
 		Now:       time.Date(2026, 12, 1, 9, 0, 0, 0, loc),
-		Settings:  assistant.Settings{TZ: "Asia/Makassar", Loc: loc, DayStartsAt: 4 * time.Hour},
+		Settings:  runner.Settings{TZ: "Asia/Makassar", Loc: loc, DayStartsAt: 4 * time.Hour},
 	})
 	if strings.Contains(strings.Join(cctx.Truncated, ","), "persona") {
 		t.Fatalf("assistant persona is truncated (%d chars); raise budgetPersona or shorten it", len(a.Persona))
@@ -112,7 +121,7 @@ func TestMemoryEnabledFollowsContext(t *testing.T) {
 		{ID: "assistant", Context: "memory"},
 		{ID: "ria"}, // empty means the default, memory
 		{ID: "mute", Context: "none"},
-	}, tools.New()).MemoryEnabled
+	}, allTools()).MemoryEnabled
 	for id, want := range map[string]bool{"assistant": true, "ria": true, "mute": false, "removed": false} {
 		if got := enabled(id); got != want {
 			t.Fatalf("memoryEnabled(%q) = %v, want %v", id, got, want)
@@ -135,8 +144,8 @@ func TestValidateDiscretion(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			list := []Character{{ID: "assistant", Name: "A", Model: "m", Tools: []string{"plan_tasks"}, Discretion: tc.d}}
-			err := Validate(list, tools.New())
+			list := []Character{{ID: "assistant", Name: "A", Model: "m", Daily: true, Tools: []string{"plan_tasks"}, Discretion: tc.d}}
+			err := Validate(list, allTools())
 			if tc.ok && err != nil {
 				t.Fatalf("want ok, got %v", err)
 			}
@@ -148,4 +157,63 @@ func TestValidateDiscretion(t *testing.T) {
 	if got := DiscretionOf(Character{}); got != 5 {
 		t.Fatalf("default discretion = %d, want 5", got)
 	}
+}
+
+func TestInstallAndUninstallMarketplaceAgent(t *testing.T) {
+	ctx := context.Background()
+	daily := Character{ID: "assistant", Name: "Assistant", Model: "m", Daily: true, Tools: []string{"plan_tasks"}}
+	r := NewRoster([]Character{{ID: "ria", Name: "Ria", Model: "m"}}, allTools(), daily)
+	var saved []string
+	r.SetInstalled = func(_ context.Context, id string, on bool) error {
+		saved = append(saved, map[bool]string{true: "+", false: "-"}[on]+id)
+		return nil
+	}
+
+	if _, ok := r.Daily(); ok {
+		t.Fatal("a marketplace agent must not be in the roster before it is installed")
+	}
+	if !r.Taken("assistant") {
+		t.Fatal("an uninstalled marketplace id must stay taken: its memory may be stored")
+	}
+	if err := r.Install(ctx, "nope"); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("install unknown: %v", err)
+	}
+	for range 2 { // installing twice is a no-op
+		if err := r.Install(ctx, "assistant"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c, ok := r.Daily(); !ok || c.ID != "assistant" {
+		t.Fatalf("daily after install: %+v %v", c, ok)
+	}
+	if err := r.Remove(ctx, "assistant"); !errors.Is(err, ErrBuiltIn) {
+		t.Fatalf("delete of an installed agent must be refused (uninstall instead): %v", err)
+	}
+	if err := r.Uninstall(ctx, "ria"); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("uninstall of a built-in: %v", err)
+	}
+	if err := r.Uninstall(ctx, "assistant"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.Daily(); ok {
+		t.Fatal("still daily after uninstall")
+	}
+	if err := r.Install(ctx, "assistant"); err != nil {
+		t.Fatalf("reinstall: %v", err)
+	}
+	if strings.Join(saved, " ") != "+assistant -assistant +assistant" {
+		t.Fatalf("persisted: %v", saved)
+	}
+
+	// Only shipped agents keep the day: one made in the app cannot claim it.
+	if err := r.Add(ctx, Character{ID: "pip", Name: "Pip", Model: "m", Daily: true}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("custom daily: %v", err)
+	}
+}
+
+// allTools is the registry main.go builds: shared tools plus the daily ones.
+func allTools() *tools.Registry {
+	r := tools.New()
+	daily.Register(r)
+	return r
 }

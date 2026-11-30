@@ -13,21 +13,25 @@ import (
 	"squad/tools"
 )
 
-// Roster is the live character list. characters.json and the characters table
-// fill it at startup; the app adds to it at runtime, so every read goes
-// through the lock.
+// Roster is the live character list: the built-in agents, the marketplace
+// agents that are installed, and the characters made in the app. The app
+// changes it at runtime, so every read goes through the lock.
 type Roster struct {
 	mu      sync.RWMutex
 	list    []Character
 	reg     *tools.Registry
 	custom  map[string]bool // made in the app: the only ones that can be edited or deleted
 	retired map[string]bool // deleted ids, never handed out again
+	catalog []Character     // agents/marketplace: in the list only while installed
 	// Save persists a character before it joins the roster; nil keeps it in
 	// memory only (startup loading and tests). Replace and Retire persist an
 	// edit and a delete the same way.
 	Save    func(context.Context, Character) error
 	Replace func(context.Context, Character) error
 	Retire  func(ctx context.Context, id string) error
+	// SetInstalled persists a marketplace install (true) or uninstall (false);
+	// nil keeps it in memory only.
+	SetInstalled func(ctx context.Context, id string, installed bool) error
 }
 
 var (
@@ -35,19 +39,31 @@ var (
 	ErrInvalid = errors.New("invalid character")
 	// ErrUnknown is a character id that is not in the roster.
 	ErrUnknown = errors.New("unknown character")
-	// ErrBuiltIn refuses an edit or delete of a characters.json character.
-	ErrBuiltIn = errors.New("characters from characters.json can only be changed in that file")
+	// ErrBuiltIn refuses an edit or delete of an agent shipped in agents/.
+	ErrBuiltIn = errors.New("shipped agents can only be changed in their file under agents/")
 )
 
-func NewRoster(list []Character, reg *tools.Registry) *Roster {
-	return &Roster{list: slices.Clone(list), reg: reg, custom: map[string]bool{}, retired: map[string]bool{}}
+// NewRoster starts a roster with the built-in agents. catalog is the
+// marketplace: agents that can be installed later (see Install).
+func NewRoster(list []Character, reg *tools.Registry, catalog ...Character) *Roster {
+	return &Roster{list: slices.Clone(list), reg: reg, custom: map[string]bool{}, retired: map[string]bool{}, catalog: catalog}
 }
 
-// Load merges the characters made in the app into the ones from
-// characters.json. A stored character that no longer validates (say, its id
-// is now taken in characters.json) is skipped with a log, not fatal.
-func Load(ctx context.Context, list []Character, reg *tools.Registry, db *store.Store) (*Roster, error) {
-	r := NewRoster(list, reg)
+// Load builds the roster from the built-in agents, the marketplace agents the
+// database says are installed, and the characters made in the app. A stored
+// character or install that no longer validates is skipped with a log, not
+// fatal.
+func Load(ctx context.Context, builtin, catalog []Character, reg *tools.Registry, db *store.Store) (*Roster, error) {
+	r := NewRoster(builtin, reg, catalog...)
+	installed, err := db.InstalledAgents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("installed agents: %w", err)
+	}
+	for _, id := range installed {
+		if err := r.Install(ctx, id); err != nil {
+			log.Printf("agents: skipping installed %q: %v", id, err)
+		}
+	}
 	specs, err := db.Characters(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("characters table: %w", err)
@@ -84,6 +100,7 @@ func Load(ctx context.Context, list []Character, reg *tools.Registry, db *store.
 		return db.UpdateCharacter(ctx, c.ID, spec)
 	}
 	r.Retire = db.DeleteCharacter
+	r.SetInstalled = db.SetAgentInstalled
 	return r, nil
 }
 
@@ -111,19 +128,95 @@ func (r *Roster) Custom(id string) bool {
 	return r.custom[id]
 }
 
-// Taken reports whether an id is in use or belonged to a deleted character.
+// Taken reports whether an id is in use, belonged to a deleted character, or
+// belongs to a marketplace agent (installed or not: its memory may be stored).
 func (r *Roster) Taken(id string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.retired[id] || slices.ContainsFunc(r.list, func(c Character) bool { return c.ID == id })
+	return r.retired[id] || slices.ContainsFunc(r.list, byID(id)) || slices.ContainsFunc(r.catalog, byID(id))
+}
+
+func byID(id string) func(Character) bool { return func(c Character) bool { return c.ID == id } }
+
+// Daily returns the agent that keeps the user's day, if one is in the roster.
+func (r *Roster) Daily() (Character, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if i := slices.IndexFunc(r.list, func(c Character) bool { return c.Daily }); i >= 0 {
+		return r.list[i], true
+	}
+	return Character{}, false
+}
+
+// Catalog is the marketplace: every agent that can be installed.
+func (r *Roster) Catalog() []Character {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.catalog)
+}
+
+// Marketplace reports whether an id is a marketplace agent (installable).
+func (r *Roster) Marketplace(id string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.ContainsFunc(r.catalog, byID(id))
+}
+
+// Install puts a marketplace agent into the roster. Installing one that is
+// already in is a no-op.
+func (r *Roster) Install(ctx context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := slices.IndexFunc(r.catalog, byID(id))
+	if i < 0 {
+		return ErrUnknown
+	}
+	if slices.ContainsFunc(r.list, byID(id)) {
+		return nil
+	}
+	next := append(slices.Clone(r.list), r.catalog[i])
+	if err := Validate(next, r.reg); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if r.SetInstalled != nil {
+		if err := r.SetInstalled(ctx, id, true); err != nil {
+			return err
+		}
+	}
+	r.list = next
+	return nil
+}
+
+// Uninstall takes a marketplace agent out of the roster. Its chats, records
+// and memory stay stored, so installing it again brings them back.
+func (r *Roster) Uninstall(ctx context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.ContainsFunc(r.catalog, byID(id)) {
+		return ErrUnknown
+	}
+	i := slices.IndexFunc(r.list, byID(id))
+	if i < 0 {
+		return nil
+	}
+	if r.SetInstalled != nil {
+		if err := r.SetInstalled(ctx, id, false); err != nil {
+			return err
+		}
+	}
+	r.list = slices.Delete(slices.Clone(r.list), i, i+1)
+	return nil
 }
 
 // Add validates c against everyone already here, saves it, then lists it.
 // Characters added at runtime or loaded from the table count as custom;
-// characters.json ones come in through NewRoster.
+// shipped agents come in through NewRoster and Install.
 func (r *Roster) Add(ctx context.Context, c Character) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if c.Daily {
+		return fmt.Errorf("%w: only agents shipped in agents/ can keep the day", ErrInvalid)
+	}
 	if r.retired[c.ID] {
 		return fmt.Errorf("%w: id %q belonged to a deleted character", ErrInvalid, c.ID)
 	}
@@ -150,6 +243,9 @@ func (r *Roster) Update(ctx context.Context, c Character) error {
 	}
 	if !r.custom[c.ID] {
 		return ErrBuiltIn
+	}
+	if c.Daily {
+		return fmt.Errorf("%w: only agents shipped in agents/ can keep the day", ErrInvalid)
 	}
 	next := slices.Clone(r.list)
 	next[i] = c
@@ -187,18 +283,9 @@ func (r *Roster) Remove(ctx context.Context, id string) error {
 	return nil
 }
 
-// AssistantModel is the model id the room share gate runs with: the assistant's
-// model from characters.json, unless settings.jobs_model overrides it.
-func (r *Roster) AssistantModel() string {
-	if c, ok := r.Get(AssistantID); ok {
-		return c.Model
-	}
-	return ""
-}
-
 // MemoryEnabled reports whether a character has its memory stack on. A
 // character set to context "none" is skipped by the day-close job too; an
-// unknown id (removed from characters.json) is not given new facts.
+// unknown id (deleted, uninstalled, or removed from agents/) is not given new facts.
 func (r *Roster) MemoryEnabled(charID string) bool {
 	c, ok := r.Get(charID)
 	return ok && c.Context != "none"

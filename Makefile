@@ -6,7 +6,7 @@ GO_PKGS := $(shell go list ./... 2>/dev/null | grep -v node_modules)
 .PHONY: dev ui web lint build test search eval down
 
 # Everything with hot reload on one URL: compose services, Vite with HMR, and
-# the Go server rebuilt and restarted when Go/SQL/characters.json/.env change.
+# the Go server rebuilt and restarted when Go/SQL/agents/*.json/.env change.
 # Ctrl+C stops the app and Vite; the compose services stay up for the next run.
 dev: .env search frontend/node_modules
 	@mkdir -p .tmp && go build -o .tmp/dev ./dev && exec .tmp/dev # exec: one process to signal, no `go run` wrapper
