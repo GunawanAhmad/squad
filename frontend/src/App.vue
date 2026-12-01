@@ -27,6 +27,8 @@ const rooms = ref<Room[]>([]);
 const current = ref<Character | null>(null);
 const currentRoom = ref<Room | null>(null);
 const memoryId = ref('');
+const conversation = ref(''); // the chat's open thread, as the URL shows it
+const chatKey = ref(0); // a new key opens a fresh chat: another character, or a thread from the URL
 const charDialog = ref<InstanceType<typeof AppDialog>>();
 const roomDialog = ref<InstanceType<typeof AppDialog>>();
 
@@ -53,6 +55,8 @@ onMounted(async () => {
   } catch {
     // Characters still work without the rooms list; a reload retries it.
   }
+  route();
+  window.addEventListener('popstate', route);
   // The poll runs with or without a daily agent: it also drives every
   // character's day close. The daily agent may be installed later.
   startDaily(() => {
@@ -61,13 +65,50 @@ onMounted(async () => {
   });
 });
 
+// Every page has a URL: /, /<character>/<conversation>, /rooms/<room>,
+// /memory/<character>, /about, /models, /marketplace. The server keeps those
+// page names out of character ids.
+const path = computed(() => {
+  const at = (...parts: string[]) => '/' + parts.filter(Boolean).map(encodeURIComponent).join('/');
+  switch (screen.value) {
+    case 'home': return '/';
+    case 'chat': return current.value ? at(current.value.id, conversation.value) : '/';
+    case 'room': return currentRoom.value ? at('rooms', currentRoom.value.id) : '/';
+    case 'memory': return at('memory', memoryId.value);
+    default: return at(screen.value);
+  }
+});
+
+watch(path, (p) => {
+  if (p === location.pathname) return;
+  // The chat naming its thread is the same page, so it replaces instead of adding a back step.
+  if (p.startsWith(location.pathname + '/')) history.replaceState(null, '', p);
+  else history.pushState(null, '', p);
+});
+
+// route opens the page the address bar names: on load, and on back/forward.
+function route() {
+  const [first = '', second = ''] = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  const c = chars.value.find((x) => x.id === first);
+  const r = rooms.value.find((x) => x.id === second);
+  if (first === 'rooms' && r) openRoom(r);
+  else if (first === 'memory') openMemory(second || undefined);
+  else if (first === 'about' || first === 'models' || first === 'marketplace') go(first);
+  else if (c) pick(c, second);
+  else home();
+  // An address that names nothing (a deleted character) shows home without a dead back step.
+  if (path.value !== location.pathname && screen.value === 'home') history.replaceState(null, '', path.value);
+}
+
 function go(next: Screen) {
   screen.value = next;
 }
 
-function pick(c: Character) {
-  if (screen.value === 'chat' && current.value?.id === c.id) return;
+function pick(c: Character, conv = '') {
+  if (screen.value === 'chat' && current.value?.id === c.id && (!conv || conv === conversation.value)) return;
   current.value = c;
+  conversation.value = conv;
+  chatKey.value++;
   go('chat');
 }
 
@@ -348,9 +389,11 @@ const notifyLabel = computed(() => ({
       />
       <ChatScreen
         v-else-if="screen === 'chat' && current"
-        :key="current.id"
+        :key="chatKey"
         :character="current"
         :chars="chars"
+        :conversation="conversation"
+        @conversation="conversation = $event"
         @memory="openMemory"
         @updated="characterUpdated"
         @deleted="characterDeleted"

@@ -3,8 +3,10 @@
 characters
 /memory
 
-/web/
-/web
+# Build output. favicon.svg (copied unchanged from frontend/public) stays
+# tracked so `go:embed web` compiles on a fresh clone.
+/web/*
+!/web/favicon.svg
 node_modules/
 /backups
 /.tmp/

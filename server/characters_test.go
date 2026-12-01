@@ -125,7 +125,7 @@ func TestCreateCharacterRejects(t *testing.T) {
 
 func TestCreateCharacterNeverTakesReservedIDs(t *testing.T) {
 	s, _ := characterServer(t)
-	for name, want := range map[string]string{"Me": "me-2", "Assistant": "assistant-2", "!!!": "character"} {
+	for name, want := range map[string]string{"Me": "me-2", "Assistant": "assistant-2", "!!!": "character", "Models": "models-2"} {
 		if got := s.freeID(name); got != want {
 			t.Fatalf("freeID(%q) = %q, want %q", name, got, want)
 		}

@@ -220,7 +220,7 @@ function provenance(f: Fact) {
         </h1>
         <p>Each character keeps its own memory of you. Nothing here is shared with the others.</p>
       </div>
-      <label class="field inline">
+      <label class="field inline-field">
         <span class="label">Character</span>
         <AppSelect
           v-model="character"

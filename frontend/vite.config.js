@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), tailwindcss()],
   // Build straight into ../web, which the Go binary embeds.
   build: { outDir: '../web', emptyOutDir: true },
   // `make dev` serves the UI through the Go server (which proxies to this

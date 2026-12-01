@@ -15,8 +15,9 @@ import AppIcon from './AppIcon.vue';
 import TodayPanel from './TodayPanel.vue';
 import type { Character, Conversation, LegacyChat, Message, ModelsInfo, PortraitState, StoredMessage } from '../types';
 
-const props = defineProps<{ character: Character; chars: Character[] }>();
-const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: [id: string] }>();
+// conversation is the thread the URL asks for; the one actually open goes back up as `conversation`.
+const props = defineProps<{ character: Character; chars: Character[]; conversation?: string }>();
+const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: [id: string]; conversation: [id: string] }>();
 
 const c = computed(() => props.character); // edits from the sheet arrive as a new prop
 const id = props.character.id; // the screen is keyed by id, so this never changes
@@ -74,7 +75,7 @@ onMounted(async () => {
     if (isAssistant) {
       const due = await fetchDue();
       day.value = due.day;
-      await openConversationByID(due.conversationId);
+      if (!await openFromURL()) await openConversationByID(due.conversationId);
     } else {
       try {
         await importLegacy();
@@ -82,7 +83,7 @@ onMounted(async () => {
         // A failed one-time import must not block chatting; retry next visit.
         toast('Could not import the old chat: ' + (err as Error).message, 'error');
       }
-      await openConversation();
+      if (!await openFromURL()) await openConversation();
     }
   } catch (err) {
     errorToast(err);
@@ -190,8 +191,22 @@ async function newConversation() {
   useConversation(conv.id);
 }
 
+// openFromURL opens the thread the URL names, as if picked from the sheet.
+// One that isn't this character's falls back to the usual thread.
+async function openFromURL(): Promise<boolean> {
+  const cid = props.conversation;
+  if (!cid) return false;
+  const list = await api<Conversation[]>(`/api/conversations?characterId=${encodeURIComponent(id)}&limit=200`);
+  const conv = list.find((x) => x.id === cid);
+  if (!conv) return false;
+  await openFromSheet(conv);
+  if (conv === list[0] && !isAssistant) threadStarted.value = ''; // the newest thread isn't "an older chat"
+  return conversationId.value === cid;
+}
+
 function useConversation(cid: string) {
   conversationId.value = cid;
+  emit('conversation', cid);
   try { localStorage.setItem(convKey, cid); } catch {}
 }
 

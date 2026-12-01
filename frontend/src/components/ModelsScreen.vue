@@ -233,26 +233,21 @@ async function copy(text: string) {
 </template>
 
 <style scoped>
-.models-screen .page-body { max-width: 820px; }
-.agent-row { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.agent-row:last-of-type { padding-bottom: 0; border-bottom: 0; }
-.agent-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
-.agent-name { font: 600 15px var(--display); }
-.agent-side { display: flex; align-items: center; gap: 10px; }
-.agent-status { color: var(--muted); font-size: 13px; }
-.agent-status.ok { color: var(--accent); }
-.cmd-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@reference "../style.css";
+
+.models-screen .page-body { @apply max-w-205; }
+.agent-row { @apply flex flex-col gap-2 pb-3 border-b border-line; }
+.agent-row:last-of-type { @apply pb-0 border-b-0; }
+.agent-head { @apply flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1.5; }
+.agent-name { @apply font-semibold text-[15px] leading-[normal]; }
+.agent-side { @apply flex items-center gap-2.5; }
+.agent-status { @apply text-muted text-[13px]; }
+.agent-status.ok { @apply text-accent; }
+.cmd-row { @apply flex flex-wrap items-center gap-2; }
 .cmd {
-  flex: 1 1 320px;
-  min-width: 0;
-  padding: 7px 10px;
-  overflow-x: auto;
-  border-radius: 8px;
-  background: var(--surface-deep);
+  @apply flex-[1_1_320px] min-w-0 px-2.5 py-1.75 overflow-x-auto rounded-[8px] bg-surface-deep whitespace-nowrap select-all;
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
-  white-space: nowrap;
-  user-select: all;
 }
-.models-when { margin: 0; }
-.field .hint { margin: 0; }
+.models-when { @apply m-0; }
+.field .hint { @apply m-0; }
 </style>

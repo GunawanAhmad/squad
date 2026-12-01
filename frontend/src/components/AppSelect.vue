@@ -142,57 +142,27 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointer));
 </template>
 
 <style scoped>
-.select-search { position: relative; width: 100%; max-width: 360px; }
+@reference "../style.css";
+
+.select-search { @apply relative w-full max-w-90; }
 .select-search-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  height: 36px;
-  min-width: 0;
-  padding: 0 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-md);
-  background: rgb(var(--ink) / .03);
-  color: var(--soft);
-  font: 500 13px var(--body);
-  cursor: pointer;
+  @apply flex items-center justify-between gap-2 w-full h-9 min-w-0 px-3 py-0 border border-line-strong rounded-md bg-ink/3 text-soft cursor-pointer;
+  @apply font-body font-medium text-[13px] leading-[normal];
 }
-.select-search-trigger:hover { border-color: color-mix(in oklab, var(--accent) 50%, transparent); background: var(--hover); color: var(--text); }
-.select-search-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.select-search-arrow { color: var(--muted); font-size: 10px; }
+.select-search-trigger:hover { @apply border-accent/50 bg-hover text-text; }
+.select-search-label { @apply truncate; }
+.select-search-arrow { @apply text-muted text-[10px]; }
 .select-search-menu {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 4px);
-  left: 0;
-  width: max(100%, 280px);
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow: 0 12px 32px #000a;
+  @apply absolute z-20 top-[calc(100%+4px)] left-0 w-[max(100%,280px)] p-1.5 border border-line rounded-[12px] bg-surface shadow-[0_12px_32px_#000a];
 }
-.select-search-input { width: 100%; }
-.select-search-options { max-height: 280px; margin: 6px 0 0; padding: 0; overflow-y: auto; list-style: none; }
+.select-search-input { @apply w-full; }
+.select-search-options { @apply max-h-70 mt-1.5 mx-0 mb-0 p-0 overflow-y-auto list-none; }
 .select-search-options button {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--text);
+  @apply flex items-baseline justify-between gap-3 w-full px-2.5 py-1.75 border-0 rounded-[8px] bg-transparent text-text text-left cursor-pointer;
   font: inherit;
-  text-align: left;
-  cursor: pointer;
 }
-.select-search-options button:is(:hover, :focus-visible) { outline: none; background: var(--hover); }
-.select-search-options button[aria-selected="true"] { color: var(--accent); }
-.select-search-value { color: var(--muted); font-size: 12px; }
-.select-search-empty { padding: 7px 10px; color: var(--muted); font-size: 13px; }
+.select-search-options button:is(:hover, :focus-visible) { @apply outline-none bg-hover; }
+.select-search-options button[aria-selected="true"] { @apply text-accent; }
+.select-search-value { @apply text-muted text-[12px]; }
+.select-search-empty { @apply px-2.5 py-1.75 text-muted text-[13px]; }
 </style>

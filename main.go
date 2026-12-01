@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"slices"
 	"squad/daily"
@@ -159,10 +160,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("VITE_URL: %v", err)
 		}
-		mux.Handle("GET /", devUI(target, http.FileServerFS(os.DirFS("web"))))
+		mux.Handle("GET /", devUI(target, spa(os.DirFS("web"))))
 	} else {
 		web, _ := fs.Sub(webFS, "web")
-		mux.Handle("GET /", http.FileServerFS(web))
+		mux.Handle("GET /", spa(web))
 	}
 
 	addr := envOr("ADDR", "127.0.0.1:8080") // localhost only: there is no auth, anyone who can reach it spends your quota
@@ -180,6 +181,22 @@ func devUI(target *url.URL, fallback http.Handler) http.Handler {
 		fallback.ServeHTTP(w, r)
 	}
 	return proxy
+}
+
+// spa serves the built UI. A page path such as /ria/42 is no file, so it gets
+// index.html and the app routes it; a missing file or API path stays a 404.
+func spa(web fs.FS) http.Handler {
+	files := http.FileServerFS(web)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := path.Clean(r.URL.Path)
+		if p != "/" && !strings.HasPrefix(p, "/api/") && path.Ext(p) == "" {
+			if _, err := fs.Stat(web, p[1:]); err != nil {
+				http.ServeFileFS(w, r, web, "index.html")
+				return
+			}
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 func envOr(k, def string) string {

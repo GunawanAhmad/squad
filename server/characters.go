@@ -72,8 +72,9 @@ const (
 var (
 	accentRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 	slugRe   = regexp.MustCompile(`[^a-z0-9]+`)
-	// reservedIDs are ids a character can never take: "me" is the user in rooms.
-	reservedIDs = []string{"me"}
+	// reservedIDs are ids a character can never take: "me" is the user in rooms;
+	// the rest are UI page paths, which share the URL root with character chats.
+	reservedIDs = []string{"me", "about", "models", "marketplace", "memory", "rooms", "api", "assets"}
 )
 
 const draftSystem = "You design characters for a chat app. Each character is an AI the user talks to one on one or in group rooms. You write vivid, specific characters, never generic assistants unless asked."
