@@ -40,11 +40,6 @@ var toolRegistry = func() *tools.Registry {
 	return r
 }()
 
-// jobsModel runs the background work (room share gate, day close, summary,
-// character drafts) on OpenCode, whichever agents are installed.
-// settings.jobs_model overrides it.
-const jobsModel = "claude-haiku-5-5"
-
 func main() {
 	loadDotEnv(".env")
 	if os.Getenv("OPENCODE_API_KEY") == "" {
@@ -117,17 +112,14 @@ func main() {
 
 	backup := backup.New(backup.Dir)
 	turns := runner.New(runner.Config{
-		Store:  db,
-		Tools:  toolRegistry,
-		Models: agentSet.Models(),
-		// The background work stays on the OpenCode API: one structured call
-		// is cheaper than an agent session, and it has no tools to run.
-		Jobs:       openCodeModel(),
+		Store:      db,
+		Tools:      toolRegistry,
+		Models:     agentSet.Models(),
 		DB:         db,
 		Embedder:   embedder,
 		Memory:     character.Memory(chars, db),
 		Profile:    character.ProfilePrompt,
-		JobsModel:  jobsModel,
+		Available:  func() []string { return agentSet.Catalog.Snapshot().IDs() },
 		DayContext: daily.DayContext(db),
 		Settings:   func(ctx context.Context) runner.Settings { return runner.LoadSettings(ctx, db) },
 		Now:        runner.Now,

@@ -25,7 +25,7 @@ func roomRunner(t *testing.T, db *store.Store, fake *llm.Fake, profile func() st
 		},
 		Memory:    func(string) string { return "<memory>one-to-one core facts</memory>" },
 		Profile:   profile,
-		JobsModel: "fake",
+		Available: func() []string { return []string{"fake"} },
 		Now:       func() time.Time { return testNow },
 		Location:  testLoc,
 	})
@@ -177,37 +177,6 @@ func TestOneToOneTurnUnchanged(t *testing.T) {
 	}
 	if strings.Contains(system, "<room>") {
 		t.Fatalf("1:1 prompt got the room note:\n%s", system)
-	}
-}
-
-func TestRoomGateFallsBackToTurnModel(t *testing.T) {
-	db := storetest.New(t)
-	ctx := context.Background()
-	if _, err := db.AddFact(ctx, store.Fact{CharacterID: "socrates", Text: "likes tea", Category: "preference", Core: true}); err != nil {
-		t.Fatal(err)
-	}
-	fake := llm.NewFake(
-		llm.FakeStep{Text: `{"share":[]}`},
-		llm.FakeStep{Text: "ok"},
-	)
-	r := New(Config{
-		Store: db, Tools: tools.New(), DB: db,
-		Models:  map[string]llm.Model{string(llm.OpenCodeProvider): fake},
-		Profile: func() string { return "" },
-		Now:     func() time.Time { return testNow }, Location: testLoc,
-		// JobsModel deliberately empty: it must fall back to the turn model.
-	})
-	char := Character{ID: "socrates", Name: "Socrates", Provider: "opencode", Model: "fake",
-		Persona: "You are Socrates.", Context: "memory", Tools: []string{"remember"}}
-	if _, err := r.Turn(ctx, TurnRequest{
-		ConversationID: "room:abc:socrates", Character: char, Input: "hello",
-		Speaker: "ria", Listeners: []string{"Ria"},
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	reqs := fake.Requests()
-	if len(reqs) != 2 || reqs[0].Model != "fake" {
-		t.Fatalf("gate model: %+v", reqs)
 	}
 }
 

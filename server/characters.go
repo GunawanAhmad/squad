@@ -153,18 +153,10 @@ func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 }
 
 // defaultModel is what a new character runs on unless the user picks another:
-// the jobs model when some character offers it, else the first choice.
+// the default_model setting when it is available, else the first detected
+// model.
 func (s *Server) defaultModel(ctx context.Context) string {
-	choices := s.modelChoices()
-	if s.runner != nil {
-		if _, id, err := s.runner.JobsModel(s.settings(ctx)); err == nil && (len(choices) == 0 || slices.Contains(choices, id)) {
-			return id
-		}
-	}
-	if len(choices) > 0 {
-		return choices[0]
-	}
-	return ""
+	return runner.DefaultModel(s.available(), s.settings(ctx).DefaultModel)
 }
 
 // handleCreateCharacter saves a reviewed draft as a new character.
@@ -326,7 +318,7 @@ func (s *Server) buildCharacter(ctx context.Context, d charDraft) (character.Cha
 	}
 	// With no catalog (detection has not run), any model is accepted: there is
 	// nothing to check it against yet.
-	if choices := s.modelChoices(); len(choices) > 0 && !slices.Contains(choices, d.Model) {
+	if choices := s.available(); len(choices) > 0 && !slices.Contains(choices, d.Model) {
 		return character.Character{}, fmt.Errorf("unknown model %q", d.Model)
 	}
 	provider, model := "", d.Model
@@ -385,9 +377,6 @@ func memoryInstructions(list []string) string {
 	}
 	return "\n\nYou have your own memory of this user from your own conversations: " + strings.Join(parts, ", ") + "."
 }
-
-// modelChoices is the catalog's models: a new character may pick any of them.
-func (s *Server) modelChoices() []string { return s.available() }
 
 // freeID turns a name into an unused id: "Dr. Pip" → "dr-pip", then "dr-pip-2".
 func (s *Server) freeID(name string) string {

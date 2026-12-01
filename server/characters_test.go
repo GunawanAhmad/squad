@@ -11,6 +11,7 @@ import (
 
 	"squad/character"
 	"squad/llm"
+	"squad/llm/acp"
 	"squad/runner"
 	"squad/tools"
 )
@@ -19,10 +20,15 @@ import (
 func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character.Character) {
 	t.Helper()
 	fake := llm.NewFake(steps...)
+	catalog := acp.NewCatalog(fixedDetector{name: "claude", models: []acp.ModelInfo{
+		{ID: "opencode-go/fast", Agent: "opencode"},
+		{ID: "claude/opus", Agent: "claude"},
+	}})
+	catalog.Refresh(context.Background())
 	turns := runner.New(runner.Config{
 		Store: newMemStore(), Tools: allTools(),
 		Models:    map[string]llm.Model{string(llm.OpenCodeProvider): fake},
-		JobsModel: "fast",
+		Available: func() []string { return catalog.Snapshot().IDs() },
 	})
 	r := character.NewRoster([]character.Character{
 		{ID: "assistant", Name: "Assistant", Model: "fast", Tools: []string{"plan_tasks"}, Daily: true},
@@ -30,7 +36,7 @@ func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character
 	}, allTools())
 	var saved []character.Character
 	r.Save = func(_ context.Context, c character.Character) error { saved = append(saved, c); return nil }
-	return &Server{roster: r, runner: turns, db: newMemStore()}, &saved
+	return &Server{roster: r, runner: turns, db: newMemStore(), catalog: catalog}, &saved
 }
 
 func TestDraftCharacterClampsModelOutput(t *testing.T) {
@@ -55,8 +61,8 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	if len(d.Avatar) != 1 || d.Avatar["hair"] != "variant12" {
 		t.Fatalf("avatar: only known parts with plain values survive: %+v", d.Avatar)
 	}
-	if strings.Join(d.Tools, ",") != "web_search,recall" || d.Model != "fast" {
-		t.Fatalf("tools come from the request, the model from the jobs model: %v %q", d.Tools, d.Model)
+	if strings.Join(d.Tools, ",") != "web_search,recall" || d.Model != "opencode-go/fast" {
+		t.Fatalf("tools come from the request, the model from the catalog: %v %q", d.Tools, d.Model)
 	}
 }
 

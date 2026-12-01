@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -486,7 +487,7 @@ func closeEngineFor(t *testing.T, st *store.Store, fake *llm.Fake, now time.Time
 		Models:    map[string]llm.Model{string(llm.OpenCodeProvider): fake},
 		Now:       func() time.Time { return now },
 		Location:  testLoc,
-		JobsModel: "fake",
+		Available: func() []string { return []string{"fake"} },
 		Settings:  settings,
 	})
 	return &Closer{Store: st, Runner: runner, Setting: settings}
@@ -630,15 +631,17 @@ func TestJobsUseJobsHandle(t *testing.T) {
 	jobsFake := llm.NewFake(llm.FakeStep{Text: `{"share":[]}`})
 	r := New(Config{
 		Store: db, Tools: tools.New(), DB: db,
-		Models:    map[string]llm.Model{string(llm.OpenCodeProvider): charFake},
-		Jobs:      jobsFake,
-		JobsModel: "jobs-model",
+		Models: map[string]llm.Model{
+			string(llm.OpenCodeProvider): charFake,
+			string(llm.ClaudeProvider):   jobsFake,
+		},
+		Available: func() []string { return []string{"claude/jobs-model"} },
 		Profile:   func() string { return "" },
 		Now:       func() time.Time { return testNow },
 		Location:  testLoc,
 	})
 
-	m, id, err := r.JobsModel(DefaultSettings())
+	m, id, err := r.JobsModel(Settings{JobsModel: "claude/jobs-model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,5 +662,174 @@ func TestJobsUseJobsHandle(t *testing.T) {
 	}
 	if got := len(charFake.Requests()); got != 1 {
 		t.Fatalf("character requests = %d, want only the turn", got)
+	}
+}
+
+// ---- the jobs model -------------------------------------------------------
+
+func TestJobsModelUsesSetting(t *testing.T) {
+	openCode, claude := llm.NewFake(), llm.NewFake()
+	r := New(Config{
+		Models: map[string]llm.Model{
+			string(llm.OpenCodeProvider): openCode,
+			string(llm.ClaudeProvider):   claude,
+		},
+		Available: func() []string { return []string{"claude/haiku", "openrouter/x"} },
+	})
+	m, id, err := r.JobsModel(Settings{JobsModel: "openrouter/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m != openCode || id != "openrouter/x" {
+		t.Fatalf("jobs choice = %T %q, want the opencode adapter and openrouter/x", m, id)
+	}
+}
+
+func TestJobsModelFallsBackToDefault(t *testing.T) {
+	openCode, claude := llm.NewFake(), llm.NewFake()
+	r := New(Config{
+		Models: map[string]llm.Model{
+			string(llm.OpenCodeProvider): openCode,
+			string(llm.ClaudeProvider):   claude,
+		},
+		Available: func() []string { return []string{"claude/haiku", "openrouter/x"} },
+	})
+	for _, jobs := range []string{"", "gone/z"} {
+		m, id, err := r.JobsModel(Settings{JobsModel: jobs, DefaultModel: "claude/haiku"})
+		if err != nil {
+			t.Fatalf("jobs_model %q: %v", jobs, err)
+		}
+		if m != claude || id != "haiku" {
+			t.Fatalf("jobs_model %q gave %T %q, want the claude adapter and haiku", jobs, m, id)
+		}
+	}
+}
+
+func TestJobsModelNothingAvailable(t *testing.T) {
+	r := New(Config{
+		Models: map[string]llm.Model{
+			string(llm.OpenCodeProvider): llm.NewFake(),
+			string(llm.ClaudeProvider):   llm.NewFake(),
+		},
+		Available: func() []string { return nil },
+	})
+	if _, _, err := r.JobsModel(Settings{}); !errors.Is(err, ErrNoModel) {
+		t.Fatalf("err = %v, want ErrNoModel", err)
+	}
+}
+
+func TestRoomGateUsesJobsModel(t *testing.T) {
+	t.Run("the gate runs on the jobs adapter", func(t *testing.T) {
+		db := storetest.New(t)
+		ctx := context.Background()
+		fact, err := db.AddFact(ctx, store.Fact{
+			CharacterID: "socrates", Text: "behind on thesis", Category: "circumstance", Core: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		charFake := llm.NewFake(llm.FakeStep{Text: "They mention a thesis."})
+		jobsFake := llm.NewFake(llm.FakeStep{Text: fmt.Sprintf(`{"share":["f%d"]}`, fact.ID)})
+		r := New(Config{
+			Store: db, Tools: tools.New(), DB: db,
+			Models: map[string]llm.Model{
+				string(llm.OpenCodeProvider): charFake,
+				string(llm.ClaudeProvider):   jobsFake,
+			},
+			Available: func() []string { return []string{"claude/haiku"} },
+			Profile:   func() string { return "" },
+			Now:       func() time.Time { return testNow },
+			Location:  testLoc,
+		})
+		char := Character{ID: "socrates", Name: "Socrates", Provider: "opencode", Model: "fake",
+			Persona: "You are Socrates.", Context: "memory", Discretion: 8}
+		if _, err := r.Turn(ctx, TurnRequest{
+			ConversationID: "room:abc:socrates", Character: char, Input: "what's up with the user?",
+			Speaker: "ria", Listeners: []string{"Ria"},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		gateReqs := jobsFake.Requests()
+		if len(gateReqs) != 1 || gateReqs[0].Model != "haiku" {
+			t.Fatalf("gate requests = %+v, want one on the jobs model", gateReqs)
+		}
+		if len(charFake.Requests()) != 1 {
+			t.Fatalf("character requests = %d, want only the turn", len(charFake.Requests()))
+		}
+	})
+
+	t.Run("no model fails the gate closed", func(t *testing.T) {
+		db := storetest.New(t)
+		ctx := context.Background()
+		if _, err := db.AddFact(ctx, store.Fact{
+			CharacterID: "socrates", Text: "behind on thesis", Category: "circumstance", Core: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		charFake := llm.NewFake(llm.FakeStep{Text: "I don't know."})
+		r := New(Config{
+			Store: db, Tools: tools.New(), DB: db,
+			Models:    map[string]llm.Model{string(llm.OpenCodeProvider): charFake},
+			Available: func() []string { return nil },
+			Profile:   func() string { return "" },
+			Now:       func() time.Time { return testNow },
+			Location:  testLoc,
+		})
+		char := Character{ID: "socrates", Name: "Socrates", Provider: "opencode", Model: "fake",
+			Persona: "You are Socrates.", Context: "memory", Discretion: 8}
+		if _, err := r.Turn(ctx, TurnRequest{
+			ConversationID: "room:abc:socrates", Character: char, Input: "what's up with the user?",
+			Speaker: "ria", Listeners: []string{"Ria"},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := charFake.Requests()[0].System; strings.Contains(got, "behind on thesis") {
+			t.Fatalf("a fact leaked past a failed gate:\n%s", got)
+		}
+		runs, err := db.Runs(ctx, "room:abc:socrates")
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("runs: %+v, %v", runs, err)
+		}
+		var trace struct {
+			Err    string   `json:"gate_error"`
+			Shared []string `json:"gate_shared_ids"`
+		}
+		if err := json.Unmarshal(runs[0].Context, &trace); err != nil {
+			t.Fatalf("trace: %v (%s)", err, runs[0].Context)
+		}
+		if !strings.Contains(trace.Err, "no model available") || len(trace.Shared) != 0 {
+			t.Fatalf("gate trace = %+v, want a fail-closed error", trace)
+		}
+	})
+}
+
+func TestJobsRunWithoutTools(t *testing.T) {
+	now := local(9, 0)
+	e, st, fake := newTestEngine(t, now, llm.FakeStep{Text: `{"facts":[]}`})
+	ctx := context.Background()
+	today := LogicalDay(now, testLoc, 4*time.Hour)
+	yesterday := today.AddDate(0, 0, -1)
+	markClosed(t, e, today, 2, 7)
+	if _, err := st.CreateConversation(ctx, store.Conversation{ID: "daily:" + store.DayString(yesterday), CharacterID: "assistant", Day: &yesterday}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddMessage(ctx, store.Message{ConversationID: "daily:" + store.DayString(yesterday), Role: "user", Content: "I like black coffee."}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.Decide(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ExecuteJobs(ctx, plan)
+
+	reqs := fake.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("job requests = %d, want one", len(reqs))
+	}
+	if reqs[0].Tools != nil {
+		t.Fatalf("job request has tools: %+v", reqs[0].Tools)
+	}
+	if reqs[0].CharacterID != "" {
+		t.Fatalf("job request names a character: %q", reqs[0].CharacterID)
 	}
 }

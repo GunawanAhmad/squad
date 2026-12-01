@@ -1,10 +1,15 @@
 package runner
 
 import (
+	"errors"
 	"slices"
 
 	"squad/llm"
 )
+
+// ErrNoModel is what background work fails with when nothing is detected and
+// no jobs_model setting rescues it.
+var ErrNoModel = errors.New("no model available: sign in an agent on the Models screen")
 
 // DefaultModel is the model every character falls back to: the default_model
 // setting when it is set and still available, else the first detected model.

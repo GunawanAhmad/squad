@@ -175,7 +175,7 @@ func Gate(ctx context.Context, in GateInput) (GateResult, llm.Usage) {
 // roomGate builds the character's private candidates (its core facts plus the
 // pre-retrieval hits) and asks the share gate which may be said in front of the
 // listeners. It always fails closed: on any error nothing is shared.
-func (r *Runner) roomGate(ctx context.Context, char Character, listeners []string, question, modelName string, set Settings, retrieved []Retrieved) ([]Retrieved, *gateTrace, llm.Usage) {
+func (r *Runner) roomGate(ctx context.Context, char Character, listeners []string, question string, set Settings, retrieved []Retrieved) ([]Retrieved, *gateTrace, llm.Usage) {
 	var candidates []Retrieved
 	if searcher, ok := r.store.(Searcher); ok && char.hasMemory() {
 		facts, err := searcher.CoreFacts(ctx, char.ID, maxRoomCandidates)
@@ -198,14 +198,7 @@ func (r *Runner) roomGate(ctx context.Context, char Character, listeners []strin
 		}
 	}
 
-	gateID := r.jobsModel
-	if set.JobsModel != "" {
-		gateID = set.JobsModel
-	}
-	if gateID == "" {
-		gateID = modelName // the character's resolved model
-	}
-	gateClient, err := r.jobsClient()
+	gateClient, gateID, err := r.JobsModel(set)
 	if err != nil {
 		log.Printf("runner: share gate: %v", err)
 		return nil, &gateTrace{Err: err.Error(), KeptIDs: candidateKeys(candidates)}, llm.Usage{}

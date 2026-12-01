@@ -47,21 +47,15 @@ type Config struct {
 	Store  Store
 	Tools  *tools.Registry
 	Models map[string]llm.Model
-	// Jobs is the adapter for background work: the share gate, the day close,
-	// the rolling summary and character drafts. Nil means the OpenCode route
-	// in Models, so tests and the old wiring need no extra handle.
-	Jobs llm.Model
+	// Available lists the detected model ids, Claude's first. Nil means an
+	// empty catalog: jobs still honour jobs_model during startup detection.
+	Available func() []string
 	// Memory is the always-in-prompt block for one character: profile.md plus
 	// its own core facts. Nil means no memory block.
 	Memory func(characterID string) string
 	// Profile is the room-mode memory: profile.md only, nothing private. It
 	// is not gated (the user wrote it for everyone).
 	Profile func() string
-	// JobsModel is the OpenCode model id the background work runs on: the
-	// room share gate, the day close, the rolling summary and character
-	// drafts. settings.jobs_model overrides it. Empty means the share gate
-	// uses the speaking character's model and the other jobs do not run.
-	JobsModel string
 	// DayContext renders the daily agent's records for its prompt (today's
 	// plans and log, and a digest of recent days); daily.DayContext fills it.
 	// Nil means no records: the turn loop knows nothing about the daily routine.
@@ -85,10 +79,9 @@ type Runner struct {
 	store      Store
 	tools      *tools.Registry
 	models     map[string]llm.Model
-	jobs       llm.Model
+	available  func() []string
 	memory     func(string) string
 	profile    func() string
-	jobsModel  string
 	dayContext func(ctx context.Context, characterID string, day, now time.Time, set Settings) (string, string)
 	now        func() time.Time
 	loc        *time.Location
@@ -109,10 +102,9 @@ func New(cfg Config) *Runner {
 		store:      cfg.Store,
 		tools:      cfg.Tools,
 		models:     cfg.Models,
-		jobs:       cfg.Jobs,
+		available:  cfg.Available,
 		memory:     cfg.Memory,
 		profile:    cfg.Profile,
-		jobsModel:  cfg.JobsModel,
 		dayContext: cfg.DayContext,
 		now:        cfg.Now,
 		loc:        cfg.Location,
@@ -279,7 +271,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 	var gate *gateTrace
 	var gateUsage llm.Usage
 	if room {
-		retrieved, gate, gateUsage = r.roomGate(ctx, req.Character, req.Listeners, req.Input, modelName, set, retrieved)
+		retrieved, gate, gateUsage = r.roomGate(ctx, req.Character, req.Listeners, req.Input, set, retrieved)
 	}
 	cctx := BuildContext(ContextInput{
 		Character: req.Character, Memory: memory, History: history, Summary: conv.Summary,
@@ -629,27 +621,32 @@ func (r *Runner) Model(provider llm.Provider) (llm.Model, bool) {
 	return m, ok
 }
 
-// JobsModel is the adapter and model id for background work: settings.jobs_model,
-// else Config.JobsModel. It does not depend on any character being installed.
+// JobsModel is the adapter and bare model id for background work: the
+// jobs_model setting when it is set and available, else the default model.
+// With nothing detected and nothing set, jobs fail with ErrNoModel.
 func (r *Runner) JobsModel(set Settings) (llm.Model, string, error) {
-	id := r.jobsModel
-	if set.JobsModel != "" {
-		id = set.JobsModel
+	available := r.availableIDs()
+	choice := llm.NormalizeChoice(set.JobsModel)
+	if choice == "" || (len(available) > 0 && !slices.Contains(available, choice)) {
+		choice = DefaultModel(available, set.DefaultModel)
 	}
-	if id == "" {
-		return nil, "", errors.New("no jobs model configured")
+	if choice == "" {
+		return nil, "", ErrNoModel
 	}
-	m, err := r.jobsClient()
-	return m, id, err
+	provider, model := llm.SplitChoice(choice)
+	m, err := r.modelFor(string(provider))
+	if err != nil {
+		return nil, "", err
+	}
+	return m, model, nil
 }
 
-// jobsClient is the background work's adapter: Config.Jobs when set, else the
-// OpenCode route in Models.
-func (r *Runner) jobsClient() (llm.Model, error) {
-	if r.jobs != nil {
-		return r.jobs, nil
+// availableIDs is the detected catalog, empty when none is wired.
+func (r *Runner) availableIDs() []string {
+	if r.available == nil {
+		return nil
 	}
-	return r.modelFor(string(llm.OpenCodeProvider))
+	return r.available()
 }
 
 func (r *Runner) modelFor(provider string) (llm.Model, error) {

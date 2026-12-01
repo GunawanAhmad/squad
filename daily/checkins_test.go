@@ -30,7 +30,7 @@ func newTestEngine(t *testing.T, now time.Time, steps ...llm.FakeStep) (*Engine,
 		},
 		Now:       func() time.Time { return now },
 		Location:  testLoc,
-		JobsModel: "fake",
+		Available: func() []string { return []string{"fake"} },
 		Settings: func(context.Context) runner.Settings {
 			return runner.Settings{TZ: "Asia/Makassar", Loc: testLoc, DayStartsAt: 4 * time.Hour, MorningAt: 8 * time.Hour, EveningAt: 21 * time.Hour}
 		},

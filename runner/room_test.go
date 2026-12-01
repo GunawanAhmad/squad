@@ -94,7 +94,7 @@ func roomFixture(t *testing.T, db *store.Store, fake *llm.Fake, members ...strin
 			string(llm.ClaudeProvider):   fake,
 		},
 		Profile:   func() string { return "" },
-		JobsModel: "fake",
+		Available: func() []string { return []string{"fake"} },
 		Now:       func() time.Time { return testNow },
 		Location:  testLoc,
 	})
