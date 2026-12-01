@@ -10,15 +10,19 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"slices"
 	"squad/daily"
 	"strings"
+	"syscall"
 	"time"
 
 	"squad/agents"
 	"squad/backup"
 	"squad/character"
 	"squad/llm"
+	"squad/llm/acp"
 	"squad/runner"
 	"squad/server"
 	"squad/store"
@@ -84,14 +88,50 @@ func main() {
 		go (&runner.EmbedWorker{Store: db, Embedder: embedder}).Run(context.Background())
 	}
 
+	// Chat turns run through real agents over ACP, one process per kind and
+	// one session per turn. Each writes its own home on every start; the
+	// agents get no app environment, only PATH, HOME and their own key.
+	home, err := filepath.Abs("agent-home")
+	if err != nil {
+		log.Fatal(err)
+	}
+	agentTools, err := acp.NewToolServer()
+	if err != nil {
+		log.Fatal(err)
+	}
+	claudeAgent, err := acp.NewClaude(acp.Config{Home: filepath.Join(home, "claude"), Tools: agentTools},
+		filepath.Join(home, "npm", "node_modules", ".bin", "claude-agent-acp"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	openCodeAgent, err := acp.NewOpenCode(acp.Config{Home: filepath.Join(home, "opencode"), Tools: agentTools},
+		"opencode", os.Getenv("OPENCODE_API_KEY"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	// The agents are children of this process, each in its own process group,
+	// so `dev` and Ctrl+C do not reach them: stop them here.
+	stopping := make(chan os.Signal, 1)
+	signal.Notify(stopping, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-stopping
+		_ = claudeAgent.Close()
+		_ = openCodeAgent.Close()
+		_ = agentTools.Close()
+		os.Exit(0)
+	}()
+
 	backup := backup.New(backup.Dir)
 	turns := runner.New(runner.Config{
 		Store: db,
 		Tools: toolRegistry,
 		Models: map[string]llm.Model{
-			string(llm.OpenCodeProvider): openCodeModel(),
-			string(llm.ClaudeProvider):   claudeModel(),
+			string(llm.OpenCodeProvider): openCodeAgent,
+			string(llm.ClaudeProvider):   claudeAgent,
 		},
+		// The background work stays on the OpenCode API: one structured call
+		// is cheaper than an agent session, and it has no tools to run.
+		Jobs:       openCodeModel(),
 		DB:         db,
 		Embedder:   embedder,
 		Memory:     character.Memory(chars, db),

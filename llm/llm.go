@@ -42,7 +42,7 @@ type Request struct {
 	System   string
 	Messages []Message
 	Tools    []ToolSpec
-	Session  string // provider session header; unused by Claude
+	Session  string // provider session header; unused by ACP
 	// CharacterID picks the agent's working folder for providers that run one.
 	CharacterID string
 	// Exec runs one tool call for an agent that calls tools itself. preamble is

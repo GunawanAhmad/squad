@@ -29,7 +29,7 @@ in a room. Three ship today:
 | Character | Where | What it does | Default model |
 |---|---|---|---|
 | **Socrates** | built in | Answers questions with questions until you find out what you actually believe. | `deepseek-v4.1-flash` |
-| **Ria** | built in | Researcher: searches the web, reads the pages, cites every source. | Claude `opus` via the `claude` CLI |
+| **Ria** | built in | Researcher: searches the web, reads the pages, cites every source. | Claude Code over ACP (`opus`) |
 | **Assistant** | marketplace | Keeps your day: morning and evening check-ins, plans, what you actually did, reminders. Answers anything else too. | `claude-haiku-5-5` |
 
 Socrates and Ria are conversation partners. The Assistant is the only one with
@@ -55,18 +55,35 @@ When you send a message, the server:
    the tool, feeds back the result, and loops until the model answers in text.
 4. Saves both messages to Postgres.
 
-### Two routes to a model
+### One route to a chat: ACP
 
-- **OpenCode** (an OpenAI-compatible gateway, `OPENCODE_API_KEY`). This route
-  supports the app's own tools, so it is the default and the only route the
-  Assistant can use.
-- **The `claude` CLI** (`"provider": "claude"`). The CLI uses its own
-  WebSearch/WebFetch and can't call the app's tools. A character on this route
-  still gets its own memory in the prompt, but it can't `remember` or `forget`
-  in the middle of a chat. The nightly close job (below) still learns from those
-  chats.
+Every character turn runs through a real agent over
+[ACP](https://agentclientprotocol.com), the Agent Client Protocol:
 
-A character with a `models` list gets a model picker in the chat screen.
+- `"provider": "claude"` runs Claude Code through `claude-agent-acp`.
+- `"provider": ""` (OpenCode) runs `opencode acp --pure`.
+
+The agent reaches the app's tools (`web_search`, `fetch_url`, `remember`,
+`forget`, `recall`, and the daily tools) through a localhost MCP server, with
+the character's allowlist and the room rules applied exactly as before. One
+session per turn: the app builds the context from Postgres and sends it as
+text, so forget, rooms, the share gate, the rolling summary, the model picker
+and the tool chips all keep working, and nothing the agent stores outlives the
+turn. Agents run with `HOME=agent-home/<kind>`, so your own `~/.claude`, your
+OpenCode config and your skills are invisible to them. Claude's own shell, file
+and web tools are switched off, so every web read still goes through the app's
+guarded `fetch_url`, and the D3 rule (no memory writes in a turn that read the
+web) still holds.
+
+Background work is the exception. The share gate, the day close, the rolling
+summary and character drafts are single structured calls on `llm.OpenCode`
+(no tools, no session), so they do not pay for an agent turn.
+
+A character with a `models` list gets a model picker in the chat screen; a
+Claude character may pick `opus`, `sonnet` or `haiku`, and an OpenCode
+character a model the Go gateway serves (`deepseek-v4.1-flash`, `qwen3.8-max`,
+…). One conversation can switch between the two agents from one turn to the
+next, because every turn starts from the stored history.
 
 ### Tools
 
@@ -186,13 +203,23 @@ send a check-in twice. If no tab is open, nothing fires until one is.
 
 ## Run it
 
-Requirements: Go, Node/npm, Docker with Compose, and an OpenCode API key. To use
-Ria's default route, you also need the `claude` CLI, logged in.
+Requirements: Go, Node 22 or later (for the Claude adapter), Docker with
+Compose, and an OpenCode API key. `opencode` (1.19.4 or later) must be on your
+`PATH`.
 
 ```sh
 cp .env.example .env   # fill in OPENCODE_API_KEY
+make acp               # installs the pinned claude-agent-acp into agent-home/npm
+HOME=$PWD/agent-home/claude claude auth login   # once: Claude Code signs in to the app's own home
 make dev               # compose services + hot reload on 127.0.0.1:8080
 ```
+
+`make acp` pins the adapter's version and installs it under `agent-home/`
+(gitignored); nothing downloads it at runtime. The sign-in writes only inside
+`agent-home/claude`, never into your own `~/.claude`. A missing or signed-out
+agent stops only its own characters: Socrates keeps working without Claude, and
+Ria's turns say what to run. The app only refuses to start without
+`OPENCODE_API_KEY`.
 
 Open http://127.0.0.1:8080. The Go server proxies every non-`/api` request to
 Vite, so that URL is always the live UI: saved `.vue`/`.ts`/`.css` files
@@ -219,6 +246,29 @@ Vite; Postgres, SearXNG and Ollama stay up.
 Every Compose service binds to `127.0.0.1` only. Published Docker ports bypass
 the host firewall, so don't change them to `0.0.0.0`.
 
+### Smoke test
+
+With `make dev` running, one Claude character and one OpenCode character (Ria
+and Socrates ship that way):
+
+1. Ria, 1:1: send "hi". The text streams.
+2. Ria: "remember that I like green tea". A fact appears in Ria's memory panel
+   and the chip shows Undo; Undo removes it.
+3. Ria: "what tools can you call?" names only app tools (`web_search`,
+   `fetch_url`, `remember`, `forget`, `recall`), never Bash, Read, Write,
+   WebFetch or WebSearch.
+4. Socrates: the same three checks.
+5. Reload the page: the same tool chips are there (they come from stored
+   `toolCalls`).
+6. A room with Ria and Socrates: an `@mention` hands the turn over, and
+   `recall` is not offered in the room.
+7. Stop mid-reply: the run row is `cancelled`.
+8. Nothing piles up: `touch /tmp/marker && find agent-home/claude/.claude/projects
+   agent-home/opencode -newer /tmp/marker -type f` lists nothing new except
+   OpenCode's own log and database under `agent-home/opencode/.local/share/opencode/`.
+   The Claude transcript and the OpenCode session row are deleted after every
+   turn.
+
 ## Add a character
 
 Add a file to `agents/builtin/` (always in the squad) or
@@ -231,7 +281,7 @@ Add a file to `agents/builtin/` (always in the squad) or
   "persona": "You are …",        // the system prompt
   "model": "deepseek-v4.1-flash",
   "models": ["deepseek-v4.1-flash", "claude/sonnet"],  // optional picker; must include the default
-  "provider": "",                // "" for OpenCode, "claude" for the CLI
+  "provider": "",                // "" for OpenCode, "claude" for Claude Code, both over ACP
   "tools": ["web_search", "fetch_url", "remember", "forget", "recall"],
   "context": "memory",           // or "none"
   "discretion": 5,                // 0-10: how much it shares about you in rooms
@@ -259,7 +309,7 @@ Don't rename an `id` later: its chats and facts stay under the old one.
 | `backup/` | Daily `pg_dump` backup with pruning. |
 | `runner/` | What every agent shares: the turn loop, prompt building, pre-retrieval, the room share gate, the nightly day close (facts for every character), the embedding worker. |
 | `httpx/` | JSON-over-HTTP helpers shared by `server/` and `daily/`. |
-| `llm/` | Model adapters: OpenCode, `claude` CLI, embeddings, and a fake model for tests. |
+| `llm/` | Model adapters: ACP agents (`llm/acp`, with the MCP tool server and the generated agent homes), OpenCode for background work, embeddings, and a fake model for tests. |
 | `tools/` | The tool registry and the tools every agent may use: web and its own memory, plus the undo log. A capability adds its own (`daily.Register`). |
 | `store/` | Postgres access and numbered migrations (`store/migrations/`). |
 | `eval/` | Model evals for tool use, memory, grounding and the room share gate. These spend real API credit. |

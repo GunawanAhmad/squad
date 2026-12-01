@@ -14,5 +14,3 @@ var openCodeModel = sync.OnceValue(func() llm.Model {
 		envOr("OPENCODE_BASE_URL", "https://opencode.ai/inference/go/openai/v1"),
 	)
 })
-
-var claudeModel = sync.OnceValue(func() llm.Model { return llm.NewClaude() })
