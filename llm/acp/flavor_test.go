@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/coder/acp-go-sdk"
 )
@@ -222,5 +223,36 @@ func TestOpenCodeCleanupRejectsStrangeIDs(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	if len(lines) != 1 || strings.Contains(string(raw), "drop table") {
 		t.Fatalf("cleanup ran a strange id: %q", raw)
+	}
+}
+
+// Claude Code can write a session's transcript after session/close returns, so
+// a turn's own delete may miss it. The next start sweeps whatever is old.
+func TestClaudePruneOnlyOldTranscripts(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".claude", "projects", "-a-b-c-work-ria")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, "old.jsonl")
+	fresh := filepath.Join(dir, "fresh.jsonl")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewClaude(Config{Home: home}, "/nonexistent/claude-agent-acp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old transcript kept: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh transcript deleted: %v", err)
 	}
 }

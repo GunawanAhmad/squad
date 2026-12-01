@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	sdk "github.com/coder/acp-go-sdk"
@@ -82,7 +84,31 @@ func NewClaude(cfg Config, bin string) (*Model, error) {
 	f := claudeFlavor
 	// The sign-in command the error names must work as printed: this home.
 	f.missing = fmt.Sprintf("run make acp, then HOME=%s claude auth login", cfg.Home)
+	pruneClaudeTranscripts(cfg.Home)
 	return newModel(f, cfg), nil
+}
+
+// pruneClaudeTranscripts deletes transcripts a crash or a late flush left in
+// the agent home. Claude Code writes a session's .jsonl while ending the
+// session, sometimes after session/close has returned, so the per-turn delete
+// can miss one; this bounds whatever it misses. Only old files go: a second
+// app instance on the same home keeps its live sessions.
+func pruneClaudeTranscripts(home string) {
+	cutoff := time.Now().Add(-pruneAge)
+	paths, err := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", "*.jsonl"))
+	if err != nil {
+		log.Printf("claude: pruning transcripts: %v", err)
+		return
+	}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("claude: pruning transcript %s: %v", path, err)
+		}
+	}
 }
 
 // claudeCleanup deletes the session's transcript, so a chat's turns never pile
