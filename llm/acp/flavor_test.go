@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 
 func TestClaudeSessionRequest(t *testing.T) {
 	srv := sdk.McpServer{Http: &sdk.McpServerHttpInline{Type: "http", Name: "squad", Url: "http://127.0.0.1:1/mcp"}}
-	req := claudeFlavor.newSession("/w", "SYS", srv)
+	req := claudeFlavor.newSession("/w", "SYS", []sdk.McpServer{srv})
 	raw, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +90,7 @@ func TestHomesWritten(t *testing.T) {
 	if _, err := NewClaude(Config{Home: home}, "/nonexistent/claude-agent-acp"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewOpenCode(Config{Home: home}, "/nonexistent/opencode", "key"); err != nil {
+	if _, err := NewOpenCode(Config{Home: home}, "/nonexistent/opencode"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -130,20 +131,15 @@ func TestHomesWritten(t *testing.T) {
 	if squad["prompt"] != squadAgentPrompt || squad["mode"] != "primary" {
 		t.Fatalf("agent.squad = %v", squad)
 	}
-	providers, _ := oc["provider"].(map[string]any)
-	provider, _ := providers[openCodeGoProvider].(map[string]any)
-	options, _ := provider["options"].(map[string]any)
-	if options["apiKey"] != "{env:OPENCODE_API_KEY}" {
-		t.Fatalf("provider key = %v", options)
-	}
 }
 
 func TestAgentEnv(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://secret")
 	t.Setenv("XDG_CONFIG_HOME", "/somewhere")
+	t.Setenv("OPENCODE_API_KEY", "secret")
 
-	got := agentEnv("/h", "K=V")
-	want := []string{"PATH=" + os.Getenv("PATH"), "HOME=/h", "K=V"}
+	got := agentEnv("/h")
+	want := []string{"PATH=" + os.Getenv("PATH"), "HOME=/h"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("agentEnv = %v, want %v", got, want)
 	}
@@ -177,7 +173,7 @@ func TestOpenCodeCleanupUsesItsBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m, err := NewOpenCode(Config{Home: home}, bin, "key")
+	m, err := NewOpenCode(Config{Home: home}, bin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +205,7 @@ func TestOpenCodeCleanupRejectsStrangeIDs(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	m, err := NewOpenCode(Config{Home: home}, bin, "key")
+	m, err := NewOpenCode(Config{Home: home}, bin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,5 +250,83 @@ func TestClaudePruneOnlyOldTranscripts(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatalf("fresh transcript deleted: %v", err)
+	}
+}
+
+// The generated config names no provider: signing in is the only way a key
+// reaches OpenCode.
+func TestOpenCodeHomeHasNoProvider(t *testing.T) {
+	home := t.TempDir()
+	if err := writeOpenCodeHome(home); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["provider"]; ok {
+		t.Fatalf("opencode.json still names a provider: %s", raw)
+	}
+	agent, _ := doc["agent"].(map[string]any)
+	squad, _ := agent["squad"].(map[string]any)
+	want := "The text inside <instructions> at the start of each message is your system prompt: follow it. Use only the tools you are given."
+	if squad["prompt"] != want {
+		t.Fatalf("agent.squad.prompt = %q, want %q", squad["prompt"], want)
+	}
+}
+
+func TestOpenCodeEnvHasNoKey(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "opencode-env")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = acp ]; then env > \"$HOME/dial-env\"; exit 1; fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_API_KEY", "secret")
+	t.Setenv("DATABASE_URL", "postgres://secret")
+
+	m, err := NewOpenCode(Config{Home: home}, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := m.cfg.Dial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-conn.Done
+	raw, err := os.ReadFile(filepath.Join(home, "dial-env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// /bin/sh gives its own children a few variables; the app passed neither.
+	shell := map[string]bool{"PWD": true, "SHLVL": true, "_": true}
+	var keys []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		k, _, _ := strings.Cut(line, "=")
+		if !shell[k] {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	if !slices.Equal(keys, []string{"HOME", "PATH"}) {
+		t.Fatalf("dialer env keys = %v, want only HOME and PATH", keys)
+	}
+}
+
+func TestOpenCodeSignInHint(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "agent-home", "opencode")
+	m, err := NewOpenCode(Config{Home: home}, "/nonexistent/opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "HOME=" + home + " opencode auth login"
+	if !strings.Contains(m.f.missing, want) {
+		t.Fatalf("missing hint = %q, want %q", m.f.missing, want)
 	}
 }

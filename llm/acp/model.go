@@ -16,6 +16,32 @@ import (
 	"squad/llm"
 )
 
+// ErrSignedOut marks a session/new that needs the app home signed in.
+var ErrSignedOut = errors.New("agent is not signed in")
+
+// detectTimeout bounds one agent's detection: a hung agent must not hold the
+// catalog's refresh forever.
+const detectTimeout = 30 * time.Second
+
+// Work folders under the agent home: detection and background jobs have no
+// character of their own.
+const (
+	detectWorkDir = "_detect"
+	jobsWorkDir   = "_jobs"
+)
+
+// AgentStatus is one agent's detection result: whether it is usable and how to
+// fix it when it is not. SignIn is the flavor's install / sign-in hint.
+type AgentStatus struct {
+	Agent  string // "claude" | "opencode"
+	Status string // "ok" | "signed_out" | "missing" | "error"
+	Detail string // error text; empty when ok
+	SignIn string
+}
+
+// ModelInfo is one model the agent offers, as the picker names it.
+type ModelInfo struct{ ID, Name, Agent string }
+
 // Config is where an agent lives and how patient the app is with it.
 type Config struct {
 	Home        string // absolute agent-home/<kind>
@@ -33,10 +59,11 @@ type Config struct {
 type flavor struct {
 	name       string // "claude" | "opencode"
 	missing    string // install / sign-in hint
-	newSession func(cwd, system string, mcp sdk.McpServer) sdk.NewSessionRequest
+	newSession func(cwd, system string, mcp []sdk.McpServer) sdk.NewSessionRequest
 	prompt     func(system, transcript string) []sdk.ContentBlock
 	mode       string // value for config option "mode"; "" = leave it
 	modelID    func(model string) string
+	pickerID   func(value string) string // an agent model value as a picker id
 	usage      func(sdk.PromptResponse) llm.Usage
 	cleanup    func(home, cwd string, id sdk.SessionId) error
 }
@@ -75,7 +102,7 @@ func (m *Model) Stream(ctx context.Context, req llm.Request, onText func(string)
 	if onText == nil {
 		onText = func(string) {}
 	}
-	if m.cfg.Tools == nil {
+	if len(req.Tools) > 0 && m.cfg.Tools == nil {
 		return llm.Response{}, errors.New("acp: no tool server")
 	}
 	conn, err := m.proc.get(ctx)
@@ -84,8 +111,12 @@ func (m *Model) Stream(ctx context.Context, req llm.Request, onText func(string)
 	}
 
 	// Each character gets its own folder, so nothing an agent stores per
-	// folder mixes two characters.
-	cwd := filepath.Join(m.cfg.Home, "work", req.CharacterID)
+	// folder mixes two characters. Jobs have no character: they share _jobs.
+	workDir := req.CharacterID
+	if workDir == "" {
+		workDir = jobsWorkDir
+	}
+	cwd := filepath.Join(m.cfg.Home, "work", workDir)
 	if err := os.MkdirAll(cwd, 0o755); err != nil {
 		return llm.Response{}, fmt.Errorf("acp: agent work folder: %w", err)
 	}
@@ -94,21 +125,25 @@ func (m *Model) Stream(ctx context.Context, req llm.Request, onText func(string)
 		m: m, f: m.f, req: req, onText: onText, conn: conn, ctx: ctx,
 		exitedCh: make(chan error, 1),
 	}
-	token, revoke := m.cfg.Tools.Register(req.Tools, t.call)
-
-	mcpServer := sdk.McpServer{Http: &sdk.McpServerHttpInline{
-		Type: "http",
-		Name: "squad",
-		Url:  m.cfg.Tools.URL(),
-		Headers: []sdk.HttpHeader{
-			{Name: "Authorization", Value: "Bearer " + token},
-		},
-	}}
-	session, err := conn.NewSession(ctx, m.f.newSession(cwd, req.System, mcpServer))
+	// A request with no tools opens no MCP server and registers no token.
+	token, revoke := "", func() {}
+	var mcpServers []sdk.McpServer
+	if len(req.Tools) > 0 {
+		token, revoke = m.cfg.Tools.Register(req.Tools, t.call)
+		mcpServers = []sdk.McpServer{{Http: &sdk.McpServerHttpInline{
+			Type: "http",
+			Name: "squad",
+			Url:  m.cfg.Tools.URL(),
+			Headers: []sdk.HttpHeader{
+				{Name: "Authorization", Value: "Bearer " + token},
+			},
+		}}}
+	}
+	session, err := conn.NewSession(ctx, m.f.newSession(cwd, req.System, mcpServers))
 	if err != nil {
 		revoke()
 		if authRequired(err) {
-			return llm.Response{}, fmt.Errorf("%s agent is not signed in: %s", m.f.name, m.f.missing)
+			return llm.Response{}, m.signedOut()
 		}
 		return llm.Response{}, fmt.Errorf("%s agent: session/new: %w", m.f.name, err)
 	}
@@ -226,30 +261,99 @@ func (t *turn) configure(ctx context.Context, opts []sdk.SessionConfigOption) er
 	return set("model", model)
 }
 
-// selectHas reports whether opts offers value in the select option id.
-func selectHas(opts []sdk.SessionConfigOption, id, value string) bool {
+// selectValues lists one select option's values, grouped or ungrouped.
+func selectValues(opts []sdk.SessionConfigOption, id string) []sdk.SessionConfigSelectOption {
+	var out []sdk.SessionConfigSelectOption
 	for _, opt := range opts {
 		if opt.Select == nil || string(opt.Select.Id) != id {
 			continue
 		}
 		if opt.Select.Options.Ungrouped != nil {
-			for _, v := range *opt.Select.Options.Ungrouped {
-				if string(v.Value) == value {
-					return true
-				}
-			}
+			out = append(out, *opt.Select.Options.Ungrouped...)
 		}
 		if opt.Select.Options.Grouped != nil {
 			for _, group := range *opt.Select.Options.Grouped {
-				for _, v := range group.Options {
-					if string(v.Value) == value {
-						return true
-					}
-				}
+				out = append(out, group.Options...)
 			}
 		}
 	}
+	return out
+}
+
+// selectHas reports whether opts offers value in the select option id.
+func selectHas(opts []sdk.SessionConfigOption, id, value string) bool {
+	for _, v := range selectValues(opts, id) {
+		if string(v.Value) == value {
+			return true
+		}
+	}
 	return false
+}
+
+// signedOut is the error a session/new (or prompt) that needs a sign-in gives.
+func (m *Model) signedOut() error {
+	return fmt.Errorf("%s %w: %s", m.f.name, ErrSignedOut, m.f.missing)
+}
+
+// Detect asks the agent which models it offers: one throwaway session in
+// work/_detect, the model options from session/new, then the session closed.
+// No prompt is sent, so detection costs no tokens.
+func (m *Model) Detect(ctx context.Context) (AgentStatus, []ModelInfo) {
+	ctx, cancel := context.WithTimeout(ctx, detectTimeout)
+	defer cancel()
+	st := AgentStatus{Agent: m.f.name, SignIn: m.f.missing}
+
+	conn, err := m.proc.get(ctx)
+	if err != nil {
+		m.detectFailed(&st, err)
+		return st, nil
+	}
+	cwd := filepath.Join(m.cfg.Home, "work", detectWorkDir)
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		st.Status, st.Detail = "error", fmt.Sprintf("acp: agent work folder: %v", err)
+		return st, nil
+	}
+	session, err := conn.NewSession(ctx, m.f.newSession(cwd, "", nil))
+	if err != nil {
+		if authRequired(err) {
+			err = m.signedOut()
+		}
+		m.detectFailed(&st, err)
+		return st, nil
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if _, err := conn.CloseSession(cctx, sdk.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+			log.Printf("%s agent: session/close %s: %v", m.f.name, session.SessionId, err)
+		}
+		cancel()
+		if m.f.cleanup != nil {
+			if err := m.f.cleanup(m.cfg.Home, cwd, session.SessionId); err != nil {
+				log.Printf("%s agent: deleting session %s: %v", m.f.name, session.SessionId, err)
+			}
+		}
+	}()
+
+	st.Status = "ok"
+	options := selectValues(session.ConfigOptions, "model")
+	models := make([]ModelInfo, 0, len(options))
+	for _, opt := range options {
+		models = append(models, ModelInfo{ID: m.f.pickerID(string(opt.Value)), Name: opt.Name, Agent: m.f.name})
+	}
+	return st, models
+}
+
+// detectFailed maps a detection error onto its status.
+func (m *Model) detectFailed(st *AgentStatus, err error) {
+	switch {
+	case errors.Is(err, ErrMissing):
+		st.Status = "missing"
+	case errors.Is(err, ErrSignedOut):
+		st.Status = "signed_out"
+	default:
+		st.Status = "error"
+	}
+	st.Detail = err.Error()
 }
 
 // prompt sends the turn and waits for it to end, a timeout, or the user's Stop.
@@ -340,7 +444,7 @@ func (t *turn) finish(r promptResult) (llm.Response, error) {
 		// Claude Code answers session/new and then refuses the prompt until
 		// the app home is signed in.
 		if authRequired(r.err) {
-			return res, fmt.Errorf("%s agent is not signed in: %s", t.f.name, t.f.missing)
+			return res, t.m.signedOut()
 		}
 		if err := t.exitErrValue(); err != nil {
 			return res, err

@@ -20,6 +20,8 @@ import (
 type fakeAgent struct {
 	caps         sdk.McpCapabilities
 	authRequired bool
+	// newSessionErr is what session/new fails with instead, when set.
+	newSessionErr error
 	// configOptions is what a new session reports (the model and mode lists).
 	configOptions []sdk.SessionConfigOption
 	onPrompt      func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error)
@@ -256,6 +258,11 @@ func (a *fakeAgent) NewSession(_ context.Context, req sdk.NewSessionRequest) (sd
 	if a.authRequired {
 		a.mu.Unlock()
 		return sdk.NewSessionResponse{}, sdk.NewAuthRequired(nil)
+	}
+	if a.newSessionErr != nil {
+		err := a.newSessionErr
+		a.mu.Unlock()
+		return sdk.NewSessionResponse{}, err
 	}
 	if req.Cwd == "" {
 		a.mu.Unlock()

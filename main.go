@@ -105,7 +105,7 @@ func main() {
 		log.Fatal(err)
 	}
 	openCodeAgent, err := acp.NewOpenCode(acp.Config{Home: filepath.Join(home, "opencode"), Tools: agentTools},
-		"opencode", os.Getenv("OPENCODE_API_KEY"))
+		"opencode")
 	if err != nil {
 		log.Fatal(err)
 	}

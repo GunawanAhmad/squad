@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,10 +66,10 @@ func testFlavor(cleanup func(home, cwd string, id sdk.SessionId) error) flavor {
 	return flavor{
 		name:    "test",
 		missing: "install it",
-		newSession: func(cwd, system string, mcp sdk.McpServer) sdk.NewSessionRequest {
+		newSession: func(cwd, system string, mcp []sdk.McpServer) sdk.NewSessionRequest {
 			return sdk.NewSessionRequest{
 				Cwd:        cwd,
-				McpServers: []sdk.McpServer{mcp},
+				McpServers: mcp,
 				SystemPrompt: &sdk.SystemPrompt{
 					Mode:    sdk.SystemPromptModeOverride,
 					Content: []sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: system}}},
@@ -78,7 +79,8 @@ func testFlavor(cleanup func(home, cwd string, id sdk.SessionId) error) flavor {
 		prompt: func(_, transcript string) []sdk.ContentBlock {
 			return []sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: transcript}}}
 		},
-		modelID: func(model string) string { return model },
+		modelID:  func(model string) string { return model },
+		pickerID: func(value string) string { return value },
 		usage: func(resp sdk.PromptResponse) llm.Usage {
 			if resp.Usage == nil {
 				return llm.Usage{}
@@ -795,5 +797,134 @@ func TestStreamToolCallDuringCloseRefused(t *testing.T) {
 		}
 	default:
 		t.Fatal("the close-time call never reached the app")
+	}
+}
+
+// ---- detection ------------------------------------------------------------
+
+// namedModelOptions is a "model" picker whose values and labels differ.
+func namedModelOptions(pairs ...[2]string) []sdk.SessionConfigOption {
+	opts := make(sdk.SessionConfigSelectOptionsUngrouped, 0, len(pairs))
+	for _, p := range pairs {
+		opts = append(opts, sdk.SessionConfigSelectOption{Name: p[1], Value: sdk.SessionConfigValueId(p[0])})
+	}
+	return []sdk.SessionConfigOption{{Select: &sdk.SessionConfigOptionSelect{
+		Id: "model", Name: "Model", CurrentValue: sdk.SessionConfigValueId(pairs[0][0]),
+		Type: "select", Options: sdk.SessionConfigSelectOptions{Ungrouped: &opts},
+	}}}
+}
+
+func TestDetectListsModels(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = namedModelOptions([2]string{"opus", "Opus"}, [2]string{"haiku", "Haiku"})
+	m := newModel(claudeFlavor, Config{Home: t.TempDir(), Dial: a.dialer()})
+	t.Cleanup(func() { m.Close() })
+
+	st, models := m.Detect(context.Background())
+	if st.Status != "ok" || st.Detail != "" || st.Agent != "claude" {
+		t.Fatalf("status = %+v", st)
+	}
+	want := []ModelInfo{
+		{ID: "claude/opus", Name: "Opus", Agent: "claude"},
+		{ID: "claude/haiku", Name: "Haiku", Agent: "claude"},
+	}
+	if len(models) != len(want) {
+		t.Fatalf("models = %+v", models)
+	}
+	for i := range want {
+		if models[i] != want[i] {
+			t.Fatalf("models[%d] = %+v, want %+v", i, models[i], want[i])
+		}
+	}
+	if got := len(a.promptsSeen()); got != 0 {
+		t.Fatalf("detection sent %d prompts, want none", got)
+	}
+	if got := a.closeIDs(); len(got) != 1 {
+		t.Fatalf("session/close calls = %v, want 1", got)
+	}
+	news := a.newSessions()
+	if len(news) != 1 || !strings.HasSuffix(news[0].Cwd, "/work/_detect") {
+		t.Fatalf("session cwd: %+v", news)
+	}
+	if len(news[0].McpServers) != 0 {
+		t.Fatalf("detection opened MCP servers: %+v", news[0].McpServers)
+	}
+}
+
+func TestDetectSignedOut(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.authRequired = true
+	f := testFlavor(nil)
+	f.missing = "sign in here"
+	m := newModel(f, Config{Home: t.TempDir(), Dial: a.dialer()})
+	t.Cleanup(func() { m.Close() })
+
+	st, models := m.Detect(context.Background())
+	if st.Status != "signed_out" {
+		t.Fatalf("status = %+v, want signed_out", st)
+	}
+	if !strings.Contains(st.Detail, "not signed in") {
+		t.Fatalf("detail = %q", st.Detail)
+	}
+	if st.SignIn != f.missing {
+		t.Fatalf("sign-in hint = %q, want %q", st.SignIn, f.missing)
+	}
+	if len(models) != 0 {
+		t.Fatalf("models = %+v, want none", models)
+	}
+}
+
+func TestDetectMissing(t *testing.T) {
+	f := testFlavor(nil)
+	m := newModel(f, Config{Home: t.TempDir(), Dial: func(context.Context) (*Conn, error) {
+		return nil, exec.ErrNotFound
+	}})
+	t.Cleanup(func() { m.Close() })
+
+	st, models := m.Detect(context.Background())
+	if st.Status != "missing" || !strings.Contains(st.Detail, "not installed") {
+		t.Fatalf("status = %+v", st)
+	}
+	if st.SignIn != f.missing {
+		t.Fatalf("sign-in hint = %q", st.SignIn)
+	}
+	if len(models) != 0 {
+		t.Fatalf("models = %+v", models)
+	}
+}
+
+func TestDetectOtherError(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.newSessionErr = sdk.NewInternalError(nil)
+	m := newModel(testFlavor(nil), Config{Home: t.TempDir(), Dial: a.dialer()})
+	t.Cleanup(func() { m.Close() })
+
+	st, models := m.Detect(context.Background())
+	if st.Status != "error" || !strings.Contains(st.Detail, "Internal error") {
+		t.Fatalf("status = %+v", st)
+	}
+	if len(models) != 0 {
+		t.Fatalf("models = %+v", models)
+	}
+}
+
+func TestStreamWithoutTools(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	m := newModel(testFlavor(nil), Config{Home: t.TempDir(), Dial: a.dialer(), Tools: nil})
+	t.Cleanup(func() { m.Close() })
+
+	if _, err := m.Stream(context.Background(), llm.Request{Model: "a"}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	news := a.newSessions()
+	if len(news) != 1 {
+		t.Fatalf("sessions = %d, want 1", len(news))
+	}
+	if len(news[0].McpServers) != 0 {
+		t.Fatalf("a request with no tools opened MCP servers: %+v", news[0].McpServers)
+	}
+	if !strings.HasSuffix(news[0].Cwd, "/work/_jobs") {
+		t.Fatalf("session cwd = %q, want the jobs folder", news[0].Cwd)
 	}
 }

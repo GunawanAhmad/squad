@@ -36,12 +36,13 @@ var claudeBuiltins = []string{
 // override replaces Claude Code's own prompt; MCP tools are pre-allowed so the
 // agent does not ask permission for each one.
 var claudeFlavor = flavor{
-	name:    "claude",
-	missing: "run make acp, then HOME=<home> claude auth login",
-	mode:    "",
-	modelID: func(model string) string { return model }, // opus, sonnet, haiku
-	cleanup: claudeCleanup,
-	newSession: func(cwd, system string, mcp sdk.McpServer) sdk.NewSessionRequest {
+	name:     "claude",
+	missing:  "run make acp, then HOME=<home> claude auth login",
+	mode:     "",
+	modelID:  func(model string) string { return model }, // opus, sonnet, haiku
+	pickerID: func(value string) string { return "claude/" + value },
+	cleanup:  claudeCleanup,
+	newSession: func(cwd, system string, mcp []sdk.McpServer) sdk.NewSessionRequest {
 		meta, _ := sdk.NewMeta(map[string]any{"claudeCode": map[string]any{
 			"options": map[string]any{
 				"tools":           []string{},
@@ -54,7 +55,7 @@ var claudeFlavor = flavor{
 		}})
 		return sdk.NewSessionRequest{
 			Cwd:        cwd,
-			McpServers: []sdk.McpServer{mcp},
+			McpServers: mcp,
 			Meta:       meta,
 			SystemPrompt: &sdk.SystemPrompt{
 				Mode:    sdk.SystemPromptModeOverride,

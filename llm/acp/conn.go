@@ -16,6 +16,9 @@ import (
 	sdk "github.com/coder/acp-go-sdk"
 )
 
+// ErrMissing marks a dial that found no agent binary.
+var ErrMissing = errors.New("agent not installed")
+
 // Conn is one live agent process as the client sees it: where to write, where
 // to read, and how it ends.
 type Conn struct {
@@ -114,7 +117,7 @@ func (p *proc) get(ctx context.Context) (*sdk.ClientSideConnection, error) {
 	c, err := p.dial(ctx)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%s agent is not installed: %s", p.name, p.missing)
+			return nil, fmt.Errorf("%s %w: %s", p.name, ErrMissing, p.missing)
 		}
 		return nil, fmt.Errorf("%s agent: %w", p.name, err)
 	}

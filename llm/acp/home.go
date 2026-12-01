@@ -35,8 +35,8 @@ func writeClaudeHome(home string) error {
 	return writeJSON(filepath.Join(dir, "settings.json"), claudeSettings)
 }
 
-// writeOpenCodeHome writes .config/opencode/opencode.json with the squad agent
-// and the Go provider's key.
+// writeOpenCodeHome writes .config/opencode/opencode.json with the squad agent.
+// It names no provider: the user signs providers in themselves.
 func writeOpenCodeHome(home string) error {
 	dir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -54,11 +54,6 @@ func writeOpenCodeHome(home string) error {
 				"description": "A character in the squad chat app.",
 				"prompt":      squadAgentPrompt,
 				"tools":       tools,
-			},
-		},
-		"provider": map[string]any{
-			openCodeGoProvider: map[string]any{
-				"options": map[string]any{"apiKey": "{env:OPENCODE_API_KEY}"},
 			},
 		},
 	}

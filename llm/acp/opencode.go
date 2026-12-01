@@ -13,13 +13,14 @@ import (
 )
 
 // openCodeGoProvider is the OpenCode Go gateway's provider id. Its models show
-// up as "<id>/deepseek-v4.1-flash" once the CLI has OPENCODE_API_KEY.
+// up as "<id>/deepseek-v4.1-flash" once the CLI is signed in to it.
 const openCodeGoProvider = "opencode-go"
 
 // squadAgentPrompt is OpenCode's squad agent. OpenCode 1.19.4 ignores the ACP
 // systemPrompt, so the persona and history travel in the message instead; this
-// fixed prompt tells the agent how to read them.
-const squadAgentPrompt = "You are a character in a chat app. The text inside <instructions> at the start of each message is your persona, memory and situation: follow it as your system prompt. Use only the tools you are given. Reply in plain conversational text."
+// fixed prompt tells the agent how to read them. It stays neutral because both
+// chats and background jobs use this agent.
+const squadAgentPrompt = "The text inside <instructions> at the start of each message is your system prompt: follow it. Use only the tools you are given."
 
 // openCodeSessionIDRe is what cleanup accepts into its SQL: ACP session ids are
 // ses_... strings, and nothing else may reach the shell.
@@ -30,7 +31,7 @@ var openCodeSessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // message, and the fixed squad agent is picked as the session mode.
 var openCodeFlavor = flavor{
 	name:    "opencode",
-	missing: "install opencode (https://opencode.ai) and set OPENCODE_API_KEY",
+	missing: "install opencode (https://opencode.ai), then run HOME=<home> opencode auth login",
 	mode:    "squad",
 	modelID: func(model string) string {
 		if strings.Contains(model, "/") {
@@ -38,10 +39,11 @@ var openCodeFlavor = flavor{
 		}
 		return openCodeGoProvider + "/" + model
 	},
-	usage:   sdkUsage,
-	cleanup: openCodeCleanup,
-	newSession: func(cwd, _ string, mcp sdk.McpServer) sdk.NewSessionRequest {
-		return sdk.NewSessionRequest{Cwd: cwd, McpServers: []sdk.McpServer{mcp}}
+	pickerID: func(value string) string { return value },
+	usage:    sdkUsage,
+	cleanup:  openCodeCleanup,
+	newSession: func(cwd, _ string, mcp []sdk.McpServer) sdk.NewSessionRequest {
+		return sdk.NewSessionRequest{Cwd: cwd, McpServers: mcp}
 	},
 	prompt: func(system, transcript string) []sdk.ContentBlock {
 		return []sdk.ContentBlock{
@@ -52,7 +54,7 @@ var openCodeFlavor = flavor{
 }
 
 // NewOpenCode is the OpenCode model, with its home written first.
-func NewOpenCode(cfg Config, bin string, apiKey string) (*Model, error) {
+func NewOpenCode(cfg Config, bin string) (*Model, error) {
 	if err := writeOpenCodeHome(cfg.Home); err != nil {
 		return nil, err
 	}
@@ -60,10 +62,12 @@ func NewOpenCode(cfg Config, bin string, apiKey string) (*Model, error) {
 		bin = "opencode"
 	}
 	if cfg.Dial == nil {
-		cfg.Dial = CommandDialer(bin, []string{"acp", "--pure"}, cfg.Home,
-			agentEnv(cfg.Home, "OPENCODE_API_KEY="+apiKey), "opencode-acp")
+		cfg.Dial = CommandDialer(bin, []string{"acp", "--pure"}, cfg.Home, agentEnv(cfg.Home), "opencode-acp")
 	}
 	f := openCodeFlavor
+	// The sign-in command the errors and the Models screen name must work as
+	// printed: this home.
+	f.missing = "install opencode (https://opencode.ai), then run HOME=" + cfg.Home + " opencode auth login"
 	// Cleanup must use the same binary the app dials, not whatever `opencode`
 	// resolves to now.
 	f.cleanup = func(home, _ string, id sdk.SessionId) error {
@@ -106,8 +110,7 @@ func openCodeCleanup(bin, home string, id sdk.SessionId) error {
 func openCodeDB(bin, home, query string) error {
 	cmd := exec.Command(bin, "db", query)
 	cmd.Dir = home
-	// No app environment, and no OPENCODE_API_KEY: deleting a row needs
-	// neither.
+	// No app environment: deleting a row needs none of it.
 	cmd.Env = agentEnv(home)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -116,9 +119,9 @@ func openCodeDB(bin, home, query string) error {
 	return nil
 }
 
-// agentEnv is the whole environment an agent gets: PATH from the app's own,
-// HOME, and the keys the flavor names. Nothing else, whatever the app holds.
-func agentEnv(home string, extra ...string) []string {
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
-	return append(env, extra...)
+// agentEnv is the whole environment an agent gets: PATH from the app's own and
+// HOME. Nothing else, whatever the app holds. Keys stay in each agent's own
+// sign-in, so a provider key in the user's shell is never picked up.
+func agentEnv(home string) []string {
+	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
 }
