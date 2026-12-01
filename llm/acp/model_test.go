@@ -362,6 +362,26 @@ func TestStreamIdleTimeout(t *testing.T) {
 		}
 	})
 
+	t.Run("the agent's own last error is named", func(t *testing.T) {
+		a := newFakeAgent(sdk.McpCapabilities{Http: true})
+		a.configOptions = modelOptions("a")
+		a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+			<-a.cancelled
+			return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
+		}
+		m := newTestModel(t, a, Config{IdleTimeout: 50 * time.Millisecond})
+		m.f.lastError = func(_ string, id sdk.SessionId) string {
+			if id == "" {
+				return ""
+			}
+			return "Free usage limit reached"
+		}
+		_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+		if err == nil || err.Error() != "test agent timed out (idle); last error: Free usage limit reached" {
+			t.Fatalf("err = %v, want the idle timeout with the agent's error", err)
+		}
+	})
+
 	t.Run("a slow tool pauses the idle timer", func(t *testing.T) {
 		a := newFakeAgent(sdk.McpCapabilities{Http: true})
 		a.configOptions = modelOptions("a")
@@ -926,5 +946,28 @@ func TestStreamWithoutTools(t *testing.T) {
 	}
 	if !strings.HasSuffix(news[0].Cwd, "/work/_jobs") {
 		t.Fatalf("session cwd = %q, want the jobs folder", news[0].Cwd)
+	}
+}
+
+// OpenCode offers only OpenCode Go: other providers' models are neither
+// listed nor run, even when the agent is signed in to them.
+func TestOpenCodeOffersOnlyGo(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("opencode-go/a", "opencode/b-free", "openrouter/c")
+	f := openCodeFlavor
+	f.cleanup, f.mode = nil, ""
+	m := newModel(f, Config{Home: t.TempDir(), Dial: a.dialer()})
+	t.Cleanup(func() { m.Close() })
+
+	_, models := m.Detect(context.Background())
+	if len(models) != 1 || models[0].ID != "opencode-go/a" {
+		t.Fatalf("models = %+v, want only opencode-go/a", models)
+	}
+	_, err := m.Stream(context.Background(), llm.Request{Model: "opencode/b-free"}, nil)
+	if err == nil || !strings.Contains(err.Error(), `has no model "opencode/b-free"`) {
+		t.Fatalf("err = %v, want the model refused", err)
+	}
+	if got := len(a.promptsSeen()); got != 0 {
+		t.Fatalf("a refused model sent %d prompts", got)
 	}
 }

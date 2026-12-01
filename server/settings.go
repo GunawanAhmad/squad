@@ -27,6 +27,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		EveningAt    *string `json:"eveningAt,omitempty"`
 		JobsModel    *string `json:"jobsModel,omitempty"`
 		DefaultModel *string `json:"defaultModel,omitempty"`
+		// DisabledAgents replaces the whole list; the Models screen refreshes
+		// detection after saving it.
+		DisabledAgents *[]string `json:"disabledAgents,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
@@ -75,6 +78,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		vals[runner.SettingDefaultModel] = v
 	}
+	if req.DisabledAgents != nil {
+		for _, a := range *req.DisabledAgents {
+			if a != string(llm.ClaudeProvider) && a != string(llm.OpenCodeProvider) {
+				http.Error(w, "unknown agent", http.StatusBadRequest)
+				return
+			}
+		}
+		vals[runner.SettingDisabledAgents] = strings.Join(*req.DisabledAgents, ",")
+	}
 	if err := s.records.SetSettings(r.Context(), vals); err != nil {
 		serverError(w, "save settings", err)
 		return
@@ -90,5 +102,7 @@ func settingsJSON(set runner.Settings) map[string]any {
 		"eveningAt":    runner.ClockString(set.EveningAt),
 		"jobsModel":    set.JobsModel,
 		"defaultModel": set.DefaultModel,
+		// Never null, so the browser can always .includes() it.
+		"disabledAgents": append([]string{}, set.DisabledAgents...),
 	}
 }

@@ -330,3 +330,30 @@ func TestOpenCodeSignInHint(t *testing.T) {
 		t.Fatalf("missing hint = %q, want %q", m.f.missing, want)
 	}
 }
+
+// A free model over its limit stays silent over ACP while OpenCode retries;
+// the log line is the only place its error shows up.
+func TestOpenCodeLastError(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".local", "share", "opencode", "log")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := `timestamp=2026-12-01T12:55:17.788Z level=INFO run=a4738268 message=stream providerID=opencode modelID=hy4-flash-free session.id=ses_A small=false agent=squad mode=primary
+timestamp=2026-12-01T12:55:18.210Z level=ERROR run=a4738268 message="stream error" providerID=opencode modelID=hy4-flash-free session.id=ses_A small=false agent=squad mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"
+timestamp=2026-12-01T12:55:19.000Z level=ERROR run=a4738268 message="stream error" providerID=opencode modelID=x session.id=ses_AB small=false error.error="other session"
+`
+	if err := os.WriteFile(filepath.Join(dir, "opencode.log"), []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"
+	if got := openCodeLastError(home, "ses_A"); got != want {
+		t.Fatalf("ses_A = %q, want %q", got, want)
+	}
+	if got := openCodeLastError(home, "ses_B"); got != "" {
+		t.Fatalf("ses_B = %q, want none", got)
+	}
+	if got := openCodeLastError(t.TempDir(), "ses_A"); got != "" {
+		t.Fatalf("no log = %q, want none", got)
+	}
+}

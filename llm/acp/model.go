@@ -66,6 +66,12 @@ type flavor struct {
 	pickerID   func(value string) string // an agent model value as a picker id
 	usage      func(sdk.PromptResponse) llm.Usage
 	cleanup    func(home, cwd string, id sdk.SessionId) error
+	// lastError is the agent's own last error for a session, read when a
+	// turn times out; nil or "" when the agent has none to tell.
+	lastError func(home string, id sdk.SessionId) string
+	// offers limits the agent's models to the ones the app lists and runs;
+	// nil offers all of them.
+	offers func(value string) bool
 }
 
 // Model is one agent kind behind llm.Model. One process serves every session;
@@ -259,7 +265,7 @@ func (t *turn) configure(ctx context.Context, opts []sdk.SessionConfigOption) er
 		}
 	}
 	model := t.f.modelID(t.req.Model)
-	if !selectHas(opts, "model", model) {
+	if !selectHas(opts, "model", model) || (t.f.offers != nil && !t.f.offers(model)) {
 		return fmt.Errorf("%s agent has no model %q", t.f.name, model)
 	}
 	return set("model", model)
@@ -342,6 +348,9 @@ func (m *Model) Detect(ctx context.Context) (AgentStatus, []ModelInfo) {
 	options := selectValues(session.ConfigOptions, "model")
 	models := make([]ModelInfo, 0, len(options))
 	for _, opt := range options {
+		if m.f.offers != nil && !m.f.offers(string(opt.Value)) {
+			continue
+		}
 		models = append(models, ModelInfo{ID: m.f.pickerID(string(opt.Value)), Name: opt.Name, Agent: m.f.name})
 	}
 	return st, models
@@ -387,13 +396,24 @@ func (t *turn) prompt(blocks []sdk.ContentBlock) (llm.Response, error) {
 	case <-t.ctx.Done():
 		abort = t.ctx.Err()
 	case <-turnTimer.C:
-		abort = fmt.Errorf("%s agent timed out (turn)", t.f.name)
+		abort = t.timedOut("turn")
 	case <-t.idleC():
-		abort = fmt.Errorf("%s agent timed out (idle)", t.f.name)
+		abort = t.timedOut("idle")
 	}
 
 	t.abort(abort)
 	return t.afterAbort(t.waitPrompt(done, promptCancel))
+}
+
+// timedOut is a timeout's error, with the agent's own last error when it has
+// one: an agent stuck retrying a provider error stays silent over ACP.
+func (t *turn) timedOut(which string) error {
+	if t.f.lastError != nil {
+		if msg := t.f.lastError(t.m.cfg.Home, t.sessionID); msg != "" {
+			return fmt.Errorf("%s agent timed out (%s); last error: %s", t.f.name, which, msg)
+		}
+	}
+	return fmt.Errorf("%s agent timed out (%s)", t.f.name, which)
 }
 
 // afterAbort maps the prompt that returned after a cancel or a timeout.

@@ -833,3 +833,19 @@ func TestJobsRunWithoutTools(t *testing.T) {
 		t.Fatalf("job request names a character: %q", reqs[0].CharacterID)
 	}
 }
+
+// Before detection ends the catalog is empty and jobs_model is trusted as is;
+// an agent the user turned off must still not run.
+func TestJobsModelRefusesOffAgent(t *testing.T) {
+	r := New(Config{Models: map[string]llm.Model{
+		string(llm.OpenCodeProvider): llm.NewFake(),
+		string(llm.ClaudeProvider):   llm.NewFake(),
+	}})
+	_, _, err := r.JobsModel(Settings{JobsModel: "claude/haiku", DisabledAgents: []string{"claude"}})
+	if err == nil || !strings.Contains(err.Error(), "claude is turned off") {
+		t.Fatalf("err = %v, want claude turned off", err)
+	}
+	if _, _, err := r.JobsModel(Settings{JobsModel: "opencode-go/x", DisabledAgents: []string{"claude"}}); err != nil {
+		t.Fatalf("an agent still on failed: %v", err)
+	}
+}

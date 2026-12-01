@@ -82,12 +82,13 @@ export interface Reminder {
 }
 export interface AssistantSettings {
   tz: string; dayStartsAt: string; morningAt: string; eveningAt: string; jobsModel: string; defaultModel: string;
+  disabledAgents: string[];
 }
 
 // GET /api/models: each agent's status, the models it offers, and the resolved
 // default and jobs choices (/api/models).
 export interface ModelsInfo {
-  agents: { name: string; status: 'ok' | 'signed_out' | 'missing' | 'error'; detail: string; signIn: string }[];
+  agents: { name: string; status: 'ok' | 'signed_out' | 'missing' | 'error' | 'disabled'; detail: string; signIn: string }[];
   models: { id: string; name: string; agent: string }[];
   defaultModel: string; jobsModel: string; detectedAt: string;
 }

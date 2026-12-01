@@ -209,7 +209,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		return Result{}, fmt.Errorf("conversation %s belongs to character %s", conv.ID, conv.CharacterID)
 	}
 
-	model, err := r.modelFor(req.Character.Provider)
+	model, err := r.modelFor(r.settingsFor(ctx), req.Character.Provider)
 	if err != nil {
 		return Result{}, err
 	}
@@ -630,7 +630,7 @@ func (r *Runner) JobsModel(set Settings) (llm.Model, string, error) {
 		return nil, "", ErrNoModel
 	}
 	provider, model := llm.SplitChoice(choice)
-	m, err := r.modelFor(string(provider))
+	m, err := r.modelFor(set, string(provider))
 	if err != nil {
 		return nil, "", err
 	}
@@ -645,9 +645,15 @@ func (r *Runner) availableIDs() []string {
 	return r.available()
 }
 
-func (r *Runner) modelFor(provider string) (llm.Model, error) {
+// modelFor is the adapter for a provider, refused when that agent is turned
+// off: before detection ends, a character's own model is still accepted, and
+// it must not start an agent the user switched off.
+func (r *Runner) modelFor(set Settings, provider string) (llm.Model, error) {
 	if provider == "" {
 		provider = string(llm.OpenCodeProvider)
+	}
+	if set.AgentOff(provider) {
+		return nil, fmt.Errorf("%s is turned off on the Models screen", provider)
 	}
 	m, ok := r.models[provider]
 	if !ok {

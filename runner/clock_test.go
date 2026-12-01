@@ -63,9 +63,13 @@ func TestDefaultModel(t *testing.T) {
 
 func TestLoadSettingsDefaultModel(t *testing.T) {
 	set := LoadSettings(context.Background(), mapSettings{
-		SettingDefaultModel: "deepseek-v4.1-flash",
-		SettingJobsModel:    "qwen3.8-max",
+		SettingDefaultModel:   "deepseek-v4.1-flash",
+		SettingJobsModel:      "qwen3.8-max",
+		SettingDisabledAgents: " claude, ,opencode",
 	})
+	if !set.AgentOff("claude") || !set.AgentOff("opencode") || len(set.DisabledAgents) != 2 {
+		t.Fatalf("disabled agents = %q", set.DisabledAgents)
+	}
 	if set.DefaultModel != "opencode-go/deepseek-v4.1-flash" {
 		t.Fatalf("default model = %q", set.DefaultModel)
 	}

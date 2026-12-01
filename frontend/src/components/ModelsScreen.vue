@@ -14,7 +14,7 @@ const settings = ref<AssistantSettings | null>(null);
 const busy = ref(false);
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
-const STATUS_WORDS: Record<string, string> = { signed_out: 'signed out', missing: 'not installed', error: 'error' };
+const STATUS_WORDS: Record<string, string> = { signed_out: 'signed out', missing: 'not installed', error: 'error', disabled: 'turned off' };
 
 const modelOptions = computed(() => (info.value?.models ?? []).map((m) => ({ value: m.id, label: m.name })));
 const jobsOptions = computed(() => [{ value: '', label: 'Same as default' }, ...modelOptions.value]);
@@ -86,6 +86,24 @@ async function save(key: 'defaultModel' | 'jobsModel', value: string) {
   }
 }
 
+// Turning an agent off drops its models from every picker and stops its turns;
+// detection runs again so the lists match at once.
+async function setAgentOn(agent: string, on: boolean) {
+  if (!settings.value) return;
+  const off = settings.value.disabledAgents.filter((a) => a !== agent);
+  if (!on) off.push(agent);
+  try {
+    settings.value = await api<AssistantSettings>('/api/assistant/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ disabledAgents: off }),
+    });
+  } catch (err) {
+    errorToast(err);
+    return;
+  }
+  await refresh();
+}
+
 async function copy(text: string) {
   try {
     await navigator.clipboard.writeText(text);
@@ -130,12 +148,22 @@ async function copy(text: string) {
           >
             <div class="agent-head">
               <span class="agent-name">{{ AGENT_NAMES[a.name] ?? a.name }}</span>
-              <span
-                class="agent-status"
-                :class="a.status"
-              >{{ statusLine(a) }}</span>
+              <span class="agent-side">
+                <span
+                  class="agent-status"
+                  :class="a.status"
+                >{{ statusLine(a) }}</span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  :aria-label="`Use ${AGENT_NAMES[a.name] ?? a.name}`"
+                  :checked="!settings.disabledAgents.includes(a.name)"
+                  :disabled="busy"
+                  @change="setAgentOn(a.name, ($event.target as HTMLInputElement).checked)"
+                >
+              </span>
             </div>
-            <template v-if="a.status !== 'ok'">
+            <template v-if="a.status !== 'ok' && a.status !== 'disabled'">
               <p
                 v-if="a.detail"
                 class="hint"
@@ -210,6 +238,7 @@ async function copy(text: string) {
 .agent-row:last-of-type { padding-bottom: 0; border-bottom: 0; }
 .agent-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
 .agent-name { font: 600 15px var(--display); }
+.agent-side { display: flex; align-items: center; gap: 10px; }
 .agent-status { color: var(--muted); font-size: 13px; }
 .agent-status.ok { color: var(--accent); }
 .cmd-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

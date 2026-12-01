@@ -91,6 +91,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// An agent turned off on the Models screen is never asked for models.
+	agentSet.Catalog.Off = func(agent string) bool {
+		return runner.LoadSettings(context.Background(), db).AgentOff(agent)
+	}
 	// Detection fills the catalog in the background: turns never wait for it.
 	go agentSet.Catalog.Refresh(context.Background())
 	if os.Getenv("OPENCODE_API_KEY") != "" {

@@ -270,3 +270,36 @@ func TestCreateCharacterModelCheck(t *testing.T) {
 		t.Fatalf("unknown model: %d %s", w.Code, w.Body)
 	}
 }
+
+// Turning Claude off saves the list, and the next detection (wired the way
+// main.go wires it) drops Claude's models from every picker.
+func TestSettingsDisabledAgents(t *testing.T) {
+	claude, openCode := claudeAndOpenRouter()
+	s, db := modelsServer(t, claude, openCode)
+	s.catalog.Off = func(agent string) bool {
+		return runner.LoadSettings(context.Background(), db).AgentOff(agent)
+	}
+	h := s.handler()
+
+	w := doJSON(t, h, "PUT", "/api/assistant/settings", `{"disabledAgents":["claude"]}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"disabledAgents":["claude"]`) {
+		t.Fatalf("put: %d %s", w.Code, w.Body)
+	}
+	body := getModels(t, s, "POST", "/api/models/refresh")
+	for _, m := range body.Models {
+		if m.Agent == "claude" {
+			t.Fatalf("claude model %q still listed", m.ID)
+		}
+	}
+	if body.DefaultModel == "" || strings.HasPrefix(body.DefaultModel, "claude/") {
+		t.Fatalf("default = %q, want an opencode model", body.DefaultModel)
+	}
+
+	if w := doJSON(t, h, "PUT", "/api/assistant/settings", `{"disabledAgents":["gpt"]}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown agent: %d %s", w.Code, w.Body)
+	}
+	if w := doJSON(t, h, "PUT", "/api/assistant/settings", `{"disabledAgents":[]}`); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"disabledAgents":[]`) {
+		t.Fatalf("clear: %d %s", w.Code, w.Body)
+	}
+}

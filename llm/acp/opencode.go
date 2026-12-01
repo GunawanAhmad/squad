@@ -5,7 +5,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,9 +39,14 @@ var openCodeFlavor = flavor{
 		}
 		return llm.OpenCodeGoPrefix + model
 	},
-	pickerID: func(value string) string { return value },
-	usage:    sdkUsage,
-	cleanup:  openCodeCleanup,
+	pickerID:  func(value string) string { return value },
+	usage:     sdkUsage,
+	cleanup:   openCodeCleanup,
+	lastError: openCodeLastError,
+	// shortcut: OpenCode Go only, so a sign-in to another provider (OpenCode
+	// Models bills pay-as-you-go credits) never reaches a picker or a turn;
+	// widen it when the Models screen chooses providers.
+	offers: func(value string) bool { return strings.HasPrefix(value, llm.OpenCodeGoPrefix) },
 	newSession: func(cwd, _ string, mcp []sdk.McpServer) sdk.NewSessionRequest {
 		return sdk.NewSessionRequest{Cwd: cwd, McpServers: mcp}
 	},
@@ -65,7 +72,7 @@ func NewOpenCode(cfg Config, bin string) (*Model, error) {
 	f := openCodeFlavor
 	// The sign-in command the errors and the Models screen name must work as
 	// printed: this home.
-	f.missing = "install opencode (https://opencode.ai), then run HOME=" + cfg.Home + " opencode auth login"
+	f.missing = "install opencode (https://opencode.ai), then run HOME=" + cfg.Home + " opencode auth login and pick OpenCode Go"
 	// Cleanup must use the same binary the app dials, not whatever `opencode`
 	// resolves to now.
 	f.cleanup = func(home, _ string, id sdk.SessionId) error {
@@ -102,6 +109,38 @@ func openCodeCleanup(bin, home string, id sdk.SessionId) error {
 		return nil
 	}
 	return openCodeDB(bin, home, "delete from session where id = '"+sid+"'")
+}
+
+// openCodeLastError is the session's last "stream error" from OpenCode's log.
+// OpenCode retries a provider error it thinks will pass (the free tier's usage
+// limit among them) for as long as the server's retry-after says, and neither
+// ACP nor its database shows that: only the log has it.
+//
+// shortcut: reads the one opencode.log that 1.19.4 writes, whole; follow
+// rotation if a later version splits the log.
+func openCodeLastError(home string, id sdk.SessionId) string {
+	raw, err := os.ReadFile(filepath.Join(home, ".local", "share", "opencode", "log", "opencode.log"))
+	if err != nil || id == "" {
+		return ""
+	}
+	session := "session.id=" + string(id) + " "
+	const key = ` error.error=`
+	last := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.Contains(line, `message="stream error"`) || !strings.Contains(line, session) {
+			continue
+		}
+		i := strings.Index(line, key)
+		if i < 0 {
+			continue
+		}
+		v := line[i+len(key):]
+		if q, err := strconv.QuotedPrefix(v); err == nil {
+			v, _ = strconv.Unquote(q)
+		}
+		last = strings.TrimPrefix(v, "AI_APICallError: ")
+	}
+	return last
 }
 
 // openCodeDB runs one statement against OpenCode's database.

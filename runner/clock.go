@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,9 @@ const (
 	SettingEveningAt    = "evening_at"
 	SettingJobsModel    = "jobs_model"
 	SettingDefaultModel = "default_model"
+	// SettingDisabledAgents is a comma-separated list of agent kinds
+	// ("claude", "opencode") the app neither detects nor runs.
+	SettingDisabledAgents = "disabled_agents"
 )
 
 // Settings is the time-related configuration the daily loop needs.
@@ -41,6 +45,22 @@ type Settings struct {
 	EveningAt    time.Duration
 	JobsModel    string
 	DefaultModel string
+	// DisabledAgents are the agent kinds turned off on the Models screen.
+	DisabledAgents []string
+}
+
+// AgentOff reports whether this agent kind ("claude", "opencode") is turned off.
+func (s Settings) AgentOff(agent string) bool { return slices.Contains(s.DisabledAgents, agent) }
+
+// ParseAgents reads a disabled_agents value: comma-separated, blanks dropped.
+func ParseAgents(v string) []string {
+	var out []string
+	for _, a := range strings.Split(v, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // SettingsStore is the slice of the store LoadSettings reads.
@@ -98,6 +118,7 @@ func LoadSettings(ctx context.Context, s SettingsStore) Settings {
 	}
 	out.JobsModel = llm.NormalizeChoice(strings.TrimSpace(vals[SettingJobsModel]))
 	out.DefaultModel = llm.NormalizeChoice(strings.TrimSpace(vals[SettingDefaultModel]))
+	out.DisabledAgents = ParseAgents(vals[SettingDisabledAgents])
 	return out
 }
 

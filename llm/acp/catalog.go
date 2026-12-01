@@ -34,6 +34,9 @@ func (s Snapshot) IDs() []string {
 // sessions are opened.
 type Catalog struct {
 	agents []Detector
+	// Off reports an agent the user turned off: it is not asked, so no
+	// process starts, and it offers no models. Set it before the first run.
+	Off func(agent string) bool
 
 	mu       sync.Mutex
 	snap     Snapshot
@@ -100,6 +103,10 @@ func (c *Catalog) detect(ctx context.Context) Snapshot {
 	filled := make([]bool, n)
 	out := make(chan detectOut, n)
 	for i, d := range c.agents {
+		if c.Off != nil && c.Off(d.Name()) {
+			out <- detectOut{index: i, status: AgentStatus{Agent: d.Name(), Status: "disabled"}}
+			continue
+		}
 		go func() {
 			st, ms := d.Detect(ctx)
 			out <- detectOut{index: i, status: st, models: ms}
