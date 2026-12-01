@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,8 @@ type fakeAgent struct {
 	closers []io.Closer
 	dials   int
 	news    []sdk.NewSessionRequest
+	byID    map[sdk.SessionId]sdk.NewSessionRequest
+	prompts []sdk.PromptRequest
 	configs []sdk.SetSessionConfigOptionRequest
 	cancels []sdk.SessionId
 	closes  []sdk.SessionId
@@ -39,7 +42,7 @@ type fakeAgent struct {
 }
 
 func newFakeAgent(caps sdk.McpCapabilities) *fakeAgent {
-	return &fakeAgent{caps: caps, cancelled: make(chan sdk.SessionId, 8)}
+	return &fakeAgent{caps: caps, cancelled: make(chan sdk.SessionId, 8), byID: map[sdk.SessionId]sdk.NewSessionRequest{}}
 }
 
 // dialer hands the client a pair of pipes wired to this fake agent.
@@ -106,6 +109,34 @@ func (a *fakeAgent) cancelIDs() []sdk.SessionId {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]sdk.SessionId(nil), a.cancels...)
+}
+
+func (a *fakeAgent) promptsSeen() []sdk.PromptRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]sdk.PromptRequest(nil), a.prompts...)
+}
+
+// mcpFor is the app's MCP server as this session was told about it.
+func (a *fakeAgent) mcpFor(id sdk.SessionId) (url, token string) {
+	a.mu.Lock()
+	req, ok := a.byID[id]
+	if !ok && len(a.news) > 0 {
+		req = a.news[len(a.news)-1]
+	}
+	a.mu.Unlock()
+	for _, srv := range req.McpServers {
+		if srv.Http == nil {
+			continue
+		}
+		for _, h := range srv.Http.Headers {
+			if strings.EqualFold(h.Name, "Authorization") {
+				token = strings.TrimPrefix(h.Value, "Bearer ")
+			}
+		}
+		return srv.Http.Url, token
+	}
+	return "", ""
 }
 
 func (a *fakeAgent) closeIDs() []sdk.SessionId {
@@ -231,12 +262,16 @@ func (a *fakeAgent) NewSession(_ context.Context, req sdk.NewSessionRequest) (sd
 	}
 	a.nextID++
 	id := sdk.SessionId(fmt.Sprintf("s%d", a.nextID))
+	a.byID[id] = req
 	opts := append([]sdk.SessionConfigOption(nil), a.configOptions...)
 	a.mu.Unlock()
 	return sdk.NewSessionResponse{SessionId: id, ConfigOptions: opts}, nil
 }
 
 func (a *fakeAgent) Prompt(ctx context.Context, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+	a.mu.Lock()
+	a.prompts = append(a.prompts, req)
+	a.mu.Unlock()
 	if a.onPrompt != nil {
 		return a.onPrompt(ctx, a, req)
 	}

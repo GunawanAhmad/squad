@@ -1,0 +1,532 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	sdk "github.com/coder/acp-go-sdk"
+
+	"squad/llm"
+)
+
+// modelOptions is a session's "model" picker with these values.
+func modelOptions(values ...string) []sdk.SessionConfigOption {
+	opts := make(sdk.SessionConfigSelectOptionsUngrouped, 0, len(values))
+	for _, v := range values {
+		opts = append(opts, sdk.SessionConfigSelectOption{Name: v, Value: sdk.SessionConfigValueId(v)})
+	}
+	return []sdk.SessionConfigOption{{Select: &sdk.SessionConfigOptionSelect{
+		Id: "model", Name: "Model", CurrentValue: sdk.SessionConfigValueId(values[0]),
+		Type: "select", Options: sdk.SessionConfigSelectOptions{Ungrouped: &opts},
+	}}}
+}
+
+// echoSpec is the app tool the fake agent calls through MCP.
+func echoSpec() []llm.ToolSpec {
+	return []llm.ToolSpec{{
+		Name: "echo", Description: "echo the arguments",
+		Parameters: json.RawMessage(`{"type":"object","properties":{}}`),
+	}}
+}
+
+// cleanupLog records the per-turn transcript deletion.
+type cleanupLog struct {
+	mu   sync.Mutex
+	home []string
+	cwd  []string
+	ids  []sdk.SessionId
+}
+
+func (c *cleanupLog) cleanup(home, cwd string, id sdk.SessionId) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.home = append(c.home, home)
+	c.cwd = append(c.cwd, cwd)
+	c.ids = append(c.ids, id)
+	return nil
+}
+
+func (c *cleanupLog) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.ids)
+}
+
+// testFlavor is an agent without its own quirks: the persona is an override,
+// the history is the plain transcript, and the model id is the character's.
+func testFlavor(cleanup func(home, cwd string, id sdk.SessionId) error) flavor {
+	return flavor{
+		name:    "test",
+		missing: "install it",
+		newSession: func(cwd, system string, mcp sdk.McpServer) sdk.NewSessionRequest {
+			return sdk.NewSessionRequest{
+				Cwd:        cwd,
+				McpServers: []sdk.McpServer{mcp},
+				SystemPrompt: &sdk.SystemPrompt{
+					Mode:    sdk.SystemPromptModeOverride,
+					Content: []sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: system}}},
+				},
+			}
+		},
+		prompt: func(_, transcript string) []sdk.ContentBlock {
+			return []sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: transcript}}}
+		},
+		modelID: func(model string) string { return model },
+		usage: func(resp sdk.PromptResponse) llm.Usage {
+			if resp.Usage == nil {
+				return llm.Usage{}
+			}
+			return llm.Usage{InputTokens: int(resp.Usage.InputTokens), OutputTokens: int(resp.Usage.OutputTokens)}
+		},
+		cleanup: cleanup,
+	}
+}
+
+func newTestModel(t *testing.T, a *fakeAgent, cfg Config) *Model {
+	t.Helper()
+	tools, err := NewToolServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tools.Close() })
+	if cfg.Home == "" {
+		cfg.Home = t.TempDir()
+	}
+	cfg.Tools = tools
+	cfg.Dial = a.dialer()
+	m := newModel(testFlavor(nil), cfg)
+	t.Cleanup(func() { m.Close() })
+	return m
+}
+
+// chunks collects onText calls from the ACP reader goroutine.
+type chunks struct {
+	mu   sync.Mutex
+	text []string
+}
+
+func (c *chunks) add(s string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.text = append(c.text, s)
+}
+
+func (c *chunks) joined() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Join(c.text, "")
+}
+
+func TestStreamText(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		a.say(req.SessionId, "Hel")
+		a.say(req.SessionId, "lo")
+		return sdk.PromptResponse{
+			StopReason: sdk.StopReasonEndTurn,
+			Usage:      &sdk.Usage{InputTokens: 7, OutputTokens: 2},
+		}, nil
+	}
+	log := &cleanupLog{}
+	m := newTestModel(t, a, Config{})
+	m.f = testFlavor(log.cleanup)
+
+	var got chunks
+	res, err := m.Stream(context.Background(), llm.Request{
+		Model: "a", System: "SYS", CharacterID: "ria",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	}, got.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.joined() != "Hello" || res.Text != "Hello" {
+		t.Fatalf("onText %q, Text %q", got.joined(), res.Text)
+	}
+	if res.Usage.InputTokens != 7 || res.Usage.OutputTokens != 2 {
+		t.Fatalf("usage: %+v", res.Usage)
+	}
+	if len(a.closeIDs()) != 1 {
+		t.Fatalf("session/close calls = %v, want 1", a.closeIDs())
+	}
+	if log.count() != 1 {
+		t.Fatalf("cleanup calls = %d, want 1", log.count())
+	}
+	news := a.newSessions()
+	if len(news) != 1 || news[0].Cwd == "" || !strings.HasSuffix(news[0].Cwd, "/work/ria") {
+		t.Fatalf("session cwd: %+v", news)
+	}
+	sp := news[0].SystemPrompt
+	if sp == nil || sp.Mode != sdk.SystemPromptModeOverride || sp.Content[0].Text.Text != "SYS" {
+		t.Fatalf("system prompt: %+v", sp)
+	}
+	if reqs := a.configCalls(); len(reqs) != 1 || reqs[0].ValueId.Value != "a" {
+		t.Fatalf("config calls: %+v", reqs)
+	}
+	prompt := a.promptsSeen()[0]
+	if text := prompt.Prompt[0].Text.Text; text != "hi" {
+		t.Fatalf("prompt: %q", text)
+	}
+}
+
+func TestStreamDropsThoughts(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		a.think(req.SessionId, "hmm, should I?")
+		a.say(req.SessionId, "Hi.")
+		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+	}
+	m := newTestModel(t, a, Config{})
+	var got chunks
+	res, err := m.Stream(context.Background(), llm.Request{Model: "a"}, got.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.joined() != "Hi." || res.Text != "Hi." {
+		t.Fatalf("text = %q / %q, want only the message", got.joined(), res.Text)
+	}
+}
+
+func TestStreamToolCall(t *testing.T) {
+	cases := []struct {
+		name string
+		// toolCallFirst scripts the ACP update before the MCP call, which is
+		// the usual order. The other case tests the opposite order.
+		toolCallFirst bool
+	}{
+		{name: "the update arrives first", toolCallFirst: true},
+		{name: "the MCP call arrives first", toolCallFirst: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newFakeAgent(sdk.McpCapabilities{Http: true})
+			a.configOptions = modelOptions("a")
+			a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+				url, token := a.mcpFor(req.SessionId)
+				a.say(req.SessionId, "Looking. ")
+				if tc.toolCallFirst {
+					a.toolCall(req.SessionId, "mcp__squad__echo")
+				} else {
+					go func() {
+						time.Sleep(100 * time.Millisecond)
+						a.toolCall(req.SessionId, "mcp__squad__echo")
+					}()
+				}
+				if _, _, err := a.callMCP(ctx, url, token, "echo", map[string]any{"q": 1}); err != nil {
+					return sdk.PromptResponse{}, err
+				}
+				a.say(req.SessionId, "Done.")
+				return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+			}
+			m := newTestModel(t, a, Config{})
+
+			var preambles []string
+			var got chunks
+			res, err := m.Stream(context.Background(), llm.Request{
+				Model: "a", Tools: echoSpec(),
+				Exec: func(_ context.Context, preamble string, call llm.ToolCall) (string, error) {
+					preambles = append(preambles, preamble)
+					if call.Name != "echo" || call.Arguments != `{"q":1}` {
+						t.Errorf("exec call: %+v", call)
+					}
+					return "ok", nil
+				},
+			}, got.add)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(preambles) != 1 || preambles[0] != "Looking. " {
+				t.Fatalf("preambles = %q, want the text before the call", preambles)
+			}
+			if res.Text != "Done." || got.joined() != "Looking. Done." {
+				t.Fatalf("Text = %q, streamed %q", res.Text, got.joined())
+			}
+		})
+	}
+}
+
+func TestStreamToolError(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	var toolText string
+	var toolIsError bool
+	a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		url, token := a.mcpFor(req.SessionId)
+		a.toolCall(req.SessionId, "mcp__squad__echo")
+		text, isError, err := a.callMCP(ctx, url, token, "echo", map[string]any{"q": "boom"})
+		if err != nil {
+			return sdk.PromptResponse{}, err
+		}
+		toolText, toolIsError = text, isError
+		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+	}
+	m := newTestModel(t, a, Config{})
+	_, err := m.Stream(context.Background(), llm.Request{
+		Model: "a", Tools: echoSpec(),
+		Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+			return "error: boom", errors.New("boom")
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !toolIsError || toolText != "error: boom" {
+		t.Fatalf("agent saw (%q, %v), want the error result", toolText, toolIsError)
+	}
+}
+
+func TestStreamStepLimit(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		url, token := a.mcpFor(req.SessionId)
+		a.say(req.SessionId, "Working. ")
+		a.toolCall(req.SessionId, "mcp__squad__echo")
+		_, _, _ = a.callMCP(ctx, url, token, "echo", map[string]any{})
+		select {
+		case <-a.cancelled:
+			return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
+		default:
+			return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+		}
+	}
+	m := newTestModel(t, a, Config{})
+	var got chunks
+	res, err := m.Stream(context.Background(), llm.Request{
+		Model: "a", Tools: echoSpec(),
+		Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+			return "error: stopped: too many tool steps", fmt.Errorf("%w", llm.ErrStepLimit)
+		},
+	}, got.add)
+	if err != nil {
+		t.Fatalf("step limit must not fail the turn: %v", err)
+	}
+	// Only the text after the last call is the reply; the runner stored the
+	// preamble with the stub.
+	if res.Text != "" || got.joined() != "Working. " {
+		t.Fatalf("Text = %q, streamed %q", res.Text, got.joined())
+	}
+	if len(a.cancelIDs()) != 1 {
+		t.Fatalf("cancel sent %d times, want once", len(a.cancelIDs()))
+	}
+}
+
+func TestStreamStopReasons(t *testing.T) {
+	for _, reason := range []sdk.StopReason{
+		sdk.StopReasonMaxTokens, sdk.StopReasonMaxTurnRequests, sdk.StopReasonRefusal,
+	} {
+		t.Run(string(reason), func(t *testing.T) {
+			a := newFakeAgent(sdk.McpCapabilities{Http: true})
+			a.configOptions = modelOptions("a")
+			a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+				a.say(req.SessionId, "partial")
+				return sdk.PromptResponse{StopReason: reason}, nil
+			}
+			m := newTestModel(t, a, Config{})
+			res, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+			if err == nil || !strings.Contains(err.Error(), string(reason)) {
+				t.Fatalf("err = %v, want the stop reason named", err)
+			}
+			if res.Text != "partial" {
+				t.Fatalf("Text = %q, want the partial reply", res.Text)
+			}
+		})
+	}
+}
+
+func TestStreamIdleTimeout(t *testing.T) {
+	t.Run("a silent agent times out", func(t *testing.T) {
+		a := newFakeAgent(sdk.McpCapabilities{Http: true})
+		a.configOptions = modelOptions("a")
+		a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+			<-a.cancelled // go silent until the client gives up
+			return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
+		}
+		m := newTestModel(t, a, Config{IdleTimeout: 50 * time.Millisecond})
+		_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "timed out (idle)") {
+			t.Fatalf("err = %v, want the idle timeout", err)
+		}
+		if len(a.cancelIDs()) != 1 {
+			t.Fatalf("cancel sent %d times, want once", len(a.cancelIDs()))
+		}
+	})
+
+	t.Run("a slow tool pauses the idle timer", func(t *testing.T) {
+		a := newFakeAgent(sdk.McpCapabilities{Http: true})
+		a.configOptions = modelOptions("a")
+		a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+			url, token := a.mcpFor(req.SessionId)
+			a.toolCall(req.SessionId, "mcp__squad__echo")
+			if _, _, err := a.callMCP(ctx, url, token, "echo", map[string]any{}); err != nil {
+				return sdk.PromptResponse{}, err
+			}
+			return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+		}
+		m := newTestModel(t, a, Config{IdleTimeout: 40 * time.Millisecond})
+		_, err := m.Stream(context.Background(), llm.Request{
+			Model: "a", Tools: echoSpec(),
+			Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+				time.Sleep(120 * time.Millisecond)
+				return "ok", nil
+			},
+		}, nil)
+		if err != nil {
+			t.Fatalf("a tool that outlasts the idle timeout failed the turn: %v", err)
+		}
+	})
+}
+
+func TestStreamContextCancel(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var toolURL, toolToken string
+	a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		url, token := a.mcpFor(req.SessionId)
+		toolURL, toolToken = url, token
+		a.toolCall(req.SessionId, "mcp__squad__echo")
+		_, _, _ = a.callMCP(ctx, url, token, "echo", map[string]any{})
+		return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
+	}
+	m := newTestModel(t, a, Config{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Stream(ctx, llm.Request{
+			Model: "a", Tools: echoSpec(),
+			Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+				started <- struct{}{}
+				<-release
+				return "ok", nil
+			},
+		}, nil)
+		done <- err
+	}()
+	<-started
+	cancel()
+	// Give the adapter a moment to send session/cancel, then let the tool end.
+	close(release)
+
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if ids := a.cancelIDs(); len(ids) != 1 {
+		t.Fatalf("cancel sent %d times, want once", len(ids))
+	}
+	if ids := a.closeIDs(); len(ids) != 1 {
+		t.Fatalf("close sent %d times, want once after a cancel", len(ids))
+	}
+	if _, _, err := a.callMCP(context.Background(), toolURL, toolToken, "echo", map[string]any{}); err == nil {
+		t.Fatal("the turn's token still works after the turn")
+	}
+}
+
+func TestStreamAuthRequired(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.authRequired = true
+	a.configOptions = modelOptions("a")
+	m := newTestModel(t, a, Config{})
+	_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "not signed in") || !strings.Contains(err.Error(), "install it") {
+		t.Fatalf("err = %v, want the sign-in instruction", err)
+	}
+}
+
+func TestStreamUnknownModel(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a", "b")
+	m := newTestModel(t, a, Config{})
+	_, err := m.Stream(context.Background(), llm.Request{Model: "c"}, nil)
+	if err == nil || !strings.Contains(err.Error(), `no model "c"`) {
+		t.Fatalf("err = %v, want the missing model named", err)
+	}
+	if got := len(a.promptsSeen()); got != 0 {
+		t.Fatalf("prompt sent %d times, want none", got)
+	}
+}
+
+func TestStreamProcessExit(t *testing.T) {
+	var mu sync.Mutex
+	prompts := 0
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		mu.Lock()
+		prompts++
+		first := prompts == 1
+		mu.Unlock()
+		if first {
+			a.crash()
+			time.Sleep(200 * time.Millisecond) // the client must notice the exit
+			return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+		}
+		a.say(req.SessionId, "back")
+		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+	}
+	m := newTestModel(t, a, Config{})
+	_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "agent exited") {
+		t.Fatalf("err = %v, want the agent's exit", err)
+	}
+
+	res, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+	if err != nil {
+		t.Fatalf("the turn after an exit: %v", err)
+	}
+	if res.Text != "back" {
+		t.Fatalf("Text = %q", res.Text)
+	}
+	if got := a.dialCount(); got != 2 {
+		t.Fatalf("dials = %d, want a new process", got)
+	}
+}
+
+func TestStreamConcurrentSessions(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		a.say(req.SessionId, "text for "+string(req.SessionId))
+		time.Sleep(20 * time.Millisecond)
+		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+	}
+	m := newTestModel(t, a, Config{})
+
+	type result struct {
+		text string
+		err  error
+	}
+	run := func(system string) result {
+		var got chunks
+		_, err := m.Stream(context.Background(), llm.Request{Model: "a", System: system}, got.add)
+		return result{text: got.joined(), err: err}
+	}
+	results := make(chan result, 2)
+	go func() { results <- run("A") }()
+	go func() { results <- run("B") }()
+	seen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		seen[r.text] = true
+	}
+	if len(seen) != 2 {
+		t.Fatalf("both turns got the same text: %v", seen)
+	}
+	for text := range seen {
+		if text != "text for s1" && text != "text for s2" {
+			t.Fatalf("unexpected session text %q", text)
+		}
+	}
+}

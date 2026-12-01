@@ -1,0 +1,536 @@
+package acp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	sdk "github.com/coder/acp-go-sdk"
+
+	"squad/llm"
+)
+
+// Config is where an agent lives and how patient the app is with it.
+type Config struct {
+	Home        string // absolute agent-home/<kind>
+	Dial        Dialer // nil: no process; the flavor's constructor sets it
+	Tools       *ToolServer
+	TurnTimeout time.Duration // default 5m
+	IdleTimeout time.Duration // default 90s
+	ToolWait    time.Duration // default 1s
+	CancelWait  time.Duration // default 5s
+}
+
+// flavor is what differs between agents: how a session is set up, how the
+// persona and history are sent, which model id the agent knows, and what has
+// to be deleted afterwards.
+type flavor struct {
+	name       string // "claude" | "opencode"
+	missing    string // install / sign-in hint
+	newSession func(cwd, system string, mcp sdk.McpServer) sdk.NewSessionRequest
+	prompt     func(system, transcript string) []sdk.ContentBlock
+	mode       string // value for config option "mode"; "" = leave it
+	modelID    func(model string) string
+	usage      func(sdk.PromptResponse) llm.Usage
+	cleanup    func(home, cwd string, id sdk.SessionId) error
+}
+
+// Model is one agent kind behind llm.Model. One process serves every session;
+// each Stream call opens its own session and closes it again.
+type Model struct {
+	f    flavor
+	cfg  Config
+	proc *proc
+}
+
+func newModel(f flavor, cfg Config) *Model {
+	if cfg.TurnTimeout <= 0 {
+		cfg.TurnTimeout = 5 * time.Minute
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 90 * time.Second
+	}
+	if cfg.ToolWait <= 0 {
+		cfg.ToolWait = time.Second
+	}
+	if cfg.CancelWait <= 0 {
+		cfg.CancelWait = 5 * time.Second
+	}
+	return &Model{f: f, cfg: cfg, proc: newProc(f.name, cfg.Dial, f.missing)}
+}
+
+// Close kills the agent process.
+func (m *Model) Close() error { return m.proc.close() }
+
+// Stream runs one chat turn: a new session in the long-running agent, the
+// persona and history as text, the agent's tool calls through the app's MCP
+// server, and the session closed again whatever happens.
+func (m *Model) Stream(ctx context.Context, req llm.Request, onText func(string)) (llm.Response, error) {
+	if onText == nil {
+		onText = func(string) {}
+	}
+	if m.cfg.Tools == nil {
+		return llm.Response{}, errors.New("acp: no tool server")
+	}
+	conn, err := m.proc.get(ctx)
+	if err != nil {
+		return llm.Response{}, err
+	}
+
+	// Each character gets its own folder, so nothing an agent stores per
+	// folder mixes two characters.
+	cwd := filepath.Join(m.cfg.Home, "work", req.CharacterID)
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		return llm.Response{}, fmt.Errorf("acp: agent work folder: %w", err)
+	}
+
+	t := &turn{
+		m: m, f: m.f, req: req, onText: onText, conn: conn, ctx: ctx,
+		exitedCh: make(chan error, 1),
+	}
+	token, revoke := m.cfg.Tools.Register(req.Tools, t.call)
+
+	mcpServer := sdk.McpServer{Http: &sdk.McpServerHttpInline{
+		Type: "http",
+		Name: "squad",
+		Url:  m.cfg.Tools.URL(),
+		Headers: []sdk.HttpHeader{
+			{Name: "Authorization", Value: "Bearer " + token},
+		},
+	}}
+	session, err := conn.NewSession(ctx, m.f.newSession(cwd, req.System, mcpServer))
+	if err != nil {
+		revoke()
+		if authRequired(err) {
+			return llm.Response{}, fmt.Errorf("%s agent is not signed in: %s", m.f.name, m.f.missing)
+		}
+		return llm.Response{}, fmt.Errorf("%s agent: session/new: %w", m.f.name, err)
+	}
+	t.sessionID = session.SessionId
+	unregister := m.proc.register(session.SessionId, t)
+	defer func() {
+		// In this order: the session ends, the agent's stored transcript goes,
+		// and the token stops working. Chat sessions are never resumed.
+		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = conn.CloseSession(cctx, sdk.CloseSessionRequest{SessionId: session.SessionId})
+		cancel()
+		if m.f.cleanup != nil {
+			// Nothing to do when it fails: the next turn starts a new session.
+			_ = m.f.cleanup(m.cfg.Home, cwd, session.SessionId)
+		}
+		revoke()
+		unregister()
+	}()
+
+	if err := t.configure(ctx, session.ConfigOptions); err != nil {
+		return llm.Response{}, err
+	}
+	return t.prompt(m.f.prompt(req.System, Transcript(req.Messages)))
+}
+
+// authRequired reports session/new's sign-in error (-32000).
+func authRequired(err error) bool {
+	var re *sdk.RequestError
+	return errors.As(err, &re) && re.Code == -32000
+}
+
+// promptResult is one session/prompt call's outcome.
+type promptResult struct {
+	resp sdk.PromptResponse
+	err  error
+}
+
+// turn is one Stream call: its session, its streamed text, and the one mutex
+// that keeps text and tool calls from interleaving.
+type turn struct {
+	m      *Model
+	f      flavor
+	req    llm.Request
+	onText func(string)
+	conn   *sdk.ClientSideConnection
+	ctx    context.Context // the turn's context: a Stop cancels a running tool
+
+	sessionID sdk.SessionId
+	exitedCh  chan error
+
+	mu   sync.Mutex
+	buf  strings.Builder
+	seen []string      // tool_call names waiting for their MCP call
+	done chan struct{} // closed and replaced on every tool_call
+
+	cancelMu  sync.Mutex
+	abortErr  error
+	cancelled bool
+	stepLimit bool
+	exitErr   error
+
+	idleMu sync.Mutex
+	idle   *time.Timer
+	paused bool
+}
+
+// configure sets the mode and the model on the new session. A model the agent
+// does not list fails the turn: falling back would answer as another model.
+func (t *turn) configure(ctx context.Context, opts []sdk.SessionConfigOption) error {
+	set := func(id, value string) error {
+		_, err := t.conn.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
+			ValueId: &sdk.SetSessionConfigOptionValueId{
+				SessionId: t.sessionID,
+				ConfigId:  sdk.SessionConfigId(id),
+				Value:     sdk.SessionConfigValueId(value),
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("%s agent: %s: %w", t.f.name, id, err)
+		}
+		return nil
+	}
+	if t.f.mode != "" {
+		if err := set("mode", t.f.mode); err != nil {
+			return err
+		}
+	}
+	model := t.f.modelID(t.req.Model)
+	if !selectHas(opts, "model", model) {
+		return fmt.Errorf("%s agent has no model %q", t.f.name, model)
+	}
+	return set("model", model)
+}
+
+// selectHas reports whether opts offers value in the select option id.
+func selectHas(opts []sdk.SessionConfigOption, id, value string) bool {
+	for _, opt := range opts {
+		if opt.Select == nil || string(opt.Select.Id) != id {
+			continue
+		}
+		if opt.Select.Options.Ungrouped != nil {
+			for _, v := range *opt.Select.Options.Ungrouped {
+				if string(v.Value) == value {
+					return true
+				}
+			}
+		}
+		if opt.Select.Options.Grouped != nil {
+			for _, group := range *opt.Select.Options.Grouped {
+				for _, v := range group.Options {
+					if string(v.Value) == value {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// prompt sends the turn and waits for it to end, a timeout, or the user's Stop.
+func (t *turn) prompt(blocks []sdk.ContentBlock) (llm.Response, error) {
+	turnTimer := time.NewTimer(t.m.cfg.TurnTimeout)
+	defer turnTimer.Stop()
+	t.armIdle()
+	defer t.stopIdle()
+
+	// The prompt is not bound to the turn's context: on a cancel or timeout the
+	// agent must still get session/cancel and a moment to finish the request.
+	promptCtx, promptCancel := context.WithCancel(context.Background())
+	defer promptCancel()
+
+	done := make(chan promptResult, 1)
+	go func() {
+		resp, err := t.conn.Prompt(promptCtx, sdk.PromptRequest{SessionId: t.sessionID, Prompt: blocks})
+		done <- promptResult{resp: resp, err: err}
+	}()
+
+	var abort error
+	select {
+	case r := <-done:
+		return t.finish(r)
+	case err := <-t.exitedCh:
+		return t.result(t.f.usage(sdk.PromptResponse{})), err
+	case <-t.ctx.Done():
+		abort = t.ctx.Err()
+	case <-turnTimer.C:
+		abort = fmt.Errorf("%s agent timed out (turn)", t.f.name)
+	case <-t.idleC():
+		abort = fmt.Errorf("%s agent timed out (idle)", t.f.name)
+	}
+
+	t.abort(abort)
+	return t.afterAbort(t.waitPrompt(done, promptCancel))
+}
+
+// afterAbort maps the prompt that returned after a cancel or a timeout.
+func (t *turn) afterAbort(r promptResult) (llm.Response, error) {
+	res := t.result(t.f.usage(r.resp))
+	return res, t.abortReason()
+}
+
+func (t *turn) abortReason() error {
+	t.cancelMu.Lock()
+	defer t.cancelMu.Unlock()
+	return t.abortErr
+}
+
+// waitPrompt waits for the prompt to return after session/cancel, and gives up
+// on the request after CancelWait (then after a short grace period).
+func (t *turn) waitPrompt(done <-chan promptResult, promptCancel context.CancelFunc) promptResult {
+	wait := time.NewTimer(t.m.cfg.CancelWait)
+	defer wait.Stop()
+	select {
+	case r := <-done:
+		return r
+	case <-wait.C:
+		promptCancel()
+		select {
+		case r := <-done:
+			return r
+		case <-time.After(time.Second):
+			return promptResult{}
+		}
+	}
+}
+
+// abort sends session/cancel once and remembers why.
+func (t *turn) abort(err error) {
+	t.cancelMu.Lock()
+	if t.cancelled {
+		t.cancelMu.Unlock()
+		return
+	}
+	t.cancelled, t.abortErr = true, err
+	t.cancelMu.Unlock()
+	cctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = t.conn.Cancel(cctx, sdk.CancelNotification{SessionId: t.sessionID})
+}
+
+// finish maps a prompt that returned without a cancel or a timeout.
+func (t *turn) finish(r promptResult) (llm.Response, error) {
+	res := t.result(t.f.usage(r.resp))
+	if r.err != nil {
+		if err := t.exitErrValue(); err != nil {
+			return res, err
+		}
+		if err := t.abortReason(); err != nil {
+			return res, err
+		}
+		if err := t.ctx.Err(); err != nil {
+			return res, err
+		}
+		return res, fmt.Errorf("%s agent: %w", t.f.name, r.err)
+	}
+	switch r.resp.StopReason {
+	case sdk.StopReasonCancelled:
+		if t.stepLimited() {
+			return res, nil
+		}
+		if err := t.exitErrValue(); err != nil {
+			return res, err
+		}
+		if err := t.abortReason(); err != nil {
+			return res, err
+		}
+		return res, t.ctx.Err()
+	case sdk.StopReasonMaxTokens, sdk.StopReasonMaxTurnRequests, sdk.StopReasonRefusal:
+		return res, fmt.Errorf("%s agent stopped: %s", t.f.name, r.resp.StopReason)
+	}
+	return res, nil
+}
+
+func (t *turn) result(usage llm.Usage) llm.Response {
+	return llm.Response{Text: t.text(), Usage: usage}
+}
+
+func (t *turn) text() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.buf.String()
+}
+
+func (t *turn) stepLimited() bool {
+	t.cancelMu.Lock()
+	defer t.cancelMu.Unlock()
+	return t.stepLimit
+}
+
+func (t *turn) exitErrValue() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.exitErr
+}
+
+// update is the agent's session/update, on the ACP reader goroutine. Text goes
+// to onText under the same mutex Exec holds, so a tool chip always lands after
+// the text that came before the call.
+func (t *turn) update(n sdk.SessionNotification) {
+	t.mu.Lock()
+	if chunk := n.Update.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
+		if text := chunk.Content.Text.Text; text != "" {
+			t.buf.WriteString(text)
+			t.onText(text)
+		}
+	}
+	if call := n.Update.ToolCall; call != nil {
+		name := call.Title
+		if call.Name != nil && *call.Name != "" {
+			name = *call.Name
+		}
+		t.seen = append(t.seen, name)
+		t.notify()
+	}
+	t.mu.Unlock()
+	// Every update, whatever it was, says the agent is alive.
+	t.touch()
+}
+
+// notify wakes the waits for a tool_call update. Caller holds t.mu.
+func (t *turn) notify() {
+	if t.done != nil {
+		close(t.done)
+	}
+	t.done = make(chan struct{})
+}
+
+// exited is the agent process dying under the session.
+func (t *turn) exited(err error) {
+	t.mu.Lock()
+	t.exitErr = err
+	t.mu.Unlock()
+	select {
+	case t.exitedCh <- err:
+	default:
+	}
+}
+
+// call is the MCP server's CallFunc: one app tool call for this turn.
+func (t *turn) call(_ context.Context, name, args string) (string, bool) {
+	t.waitToolCall(name)
+	if t.req.Exec == nil {
+		return "error: this turn has no tool executor", true
+	}
+
+	// The whole call is under mu: text from before it is complete, and the
+	// next chunk lands after the chip. One call at a time also keeps the D3
+	// order.
+	t.mu.Lock()
+	preamble := t.buf.String()
+	t.buf.Reset()
+	t.pauseIdle()
+	text, err := t.req.Exec(t.ctx, preamble, llm.ToolCall{Name: name, Arguments: args})
+	t.resumeIdle()
+	t.mu.Unlock()
+
+	if errors.Is(err, llm.ErrStepLimit) {
+		t.markStepLimit()
+		t.abort(nil) // the runner reads limited from its own counter
+	}
+	return text, err != nil
+}
+
+func (t *turn) markStepLimit() {
+	t.cancelMu.Lock()
+	t.stepLimit = true
+	t.cancelMu.Unlock()
+}
+
+// waitToolCall waits up to ToolWait for the tool_call update that belongs to
+// this call. The MCP call and the ACP update travel different paths, so either
+// can arrive first; the text before the call is only complete once the update
+// has arrived.
+func (t *turn) waitToolCall(name string) {
+	deadline := time.NewTimer(t.m.cfg.ToolWait)
+	defer deadline.Stop()
+	for {
+		t.mu.Lock()
+		if t.matchSeen(name) {
+			t.mu.Unlock()
+			return
+		}
+		wait := t.done
+		if wait == nil {
+			wait = make(chan struct{})
+			t.done = wait
+		}
+		t.mu.Unlock()
+		select {
+		case <-wait:
+		case <-deadline.C:
+			return // take whatever text has arrived
+		case <-t.ctx.Done():
+			return
+		}
+	}
+}
+
+// matchSeen consumes the first tool_call whose title or name ends in name.
+// Caller holds t.mu.
+func (t *turn) matchSeen(name string) bool {
+	for i, seen := range t.seen {
+		if strings.HasSuffix(seen, name) {
+			t.seen = append(t.seen[:i], t.seen[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// The idle timer pauses while a tool runs: the agent is waiting on the app,
+// which is not the agent going quiet.
+
+func (t *turn) armIdle() {
+	t.idleMu.Lock()
+	defer t.idleMu.Unlock()
+	t.idle = time.NewTimer(t.m.cfg.IdleTimeout)
+	t.paused = false
+}
+
+func (t *turn) stopIdle() {
+	t.idleMu.Lock()
+	defer t.idleMu.Unlock()
+	if t.idle != nil {
+		t.idle.Stop()
+	}
+}
+
+func (t *turn) idleC() <-chan time.Time {
+	t.idleMu.Lock()
+	defer t.idleMu.Unlock()
+	return t.idle.C
+}
+
+func (t *turn) touch() {
+	t.idleMu.Lock()
+	defer t.idleMu.Unlock()
+	if t.idle == nil {
+		return
+	}
+	if t.paused {
+		return
+	}
+	t.idle.Stop()
+	t.idle.Reset(t.m.cfg.IdleTimeout)
+}
+
+func (t *turn) pauseIdle() {
+	t.idleMu.Lock()
+	defer t.idleMu.Unlock()
+	t.paused = true
+	if t.idle != nil {
+		t.idle.Stop()
+	}
+}
+
+func (t *turn) resumeIdle() {
+	t.idleMu.Lock()
+	defer t.idleMu.Unlock()
+	t.paused = false
+	if t.idle != nil {
+		t.idle.Stop()
+		t.idle.Reset(t.m.cfg.IdleTimeout)
+	}
+}
