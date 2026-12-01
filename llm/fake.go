@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -12,6 +13,9 @@ import (
 type FakeStep struct {
 	Text      string
 	ToolCalls []ToolCall
+	// Exec are tool calls the fake makes itself through req.Exec, before it
+	// streams Text: the agent-side path (preamble, call) without ACP.
+	Exec      []FakeExec
 	Reasoning string
 	Usage     Usage
 	Err       error
@@ -24,10 +28,23 @@ type FakeStep struct {
 	Started chan<- struct{}
 }
 
+// FakeExec is one tool call the fake makes through req.Exec.
+type FakeExec struct {
+	Preamble string
+	Call     ToolCall
+}
+
+// FakeExecResult is what req.Exec returned for one FakeExec.
+type FakeExecResult struct {
+	Text string
+	Err  error
+}
+
 type Fake struct {
 	mu    sync.Mutex
 	steps []FakeStep
 	reqs  []Request
+	execs []FakeExecResult
 	// active/maxActive detect overlapping model calls (two turns on one thread).
 	active    int
 	maxActive int
@@ -69,6 +86,24 @@ func (f *Fake) Stream(ctx context.Context, req Request, onText func(string)) (Re
 		<-ctx.Done()
 		return Response{}, ctx.Err()
 	}
+	for _, e := range step.Exec {
+		if req.Exec == nil {
+			f.mu.Lock()
+			f.execs = append(f.execs, FakeExecResult{Err: errors.New("fake: request has no Exec")})
+			f.mu.Unlock()
+			break
+		}
+		if e.Preamble != "" {
+			onText(e.Preamble)
+		}
+		text, err := req.Exec(ctx, e.Preamble, e.Call)
+		f.mu.Lock()
+		f.execs = append(f.execs, FakeExecResult{Text: text, Err: err})
+		f.mu.Unlock()
+		if errors.Is(err, ErrStepLimit) {
+			break // the step cap ended the agent's work
+		}
+	}
 	if step.Text != "" {
 		onText(step.Text)
 	}
@@ -96,6 +131,13 @@ func (f *Fake) MaxActive() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.maxActive
+}
+
+// ExecResults returns what each scripted req.Exec call returned, in order.
+func (f *Fake) ExecResults() []FakeExecResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FakeExecResult(nil), f.execs...)
 }
 
 // Remaining is how many scripted steps are left.

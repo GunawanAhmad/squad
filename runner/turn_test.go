@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -557,5 +558,292 @@ func TestTurnTextIsTerminalAnswer(t *testing.T) {
 				t.Fatalf("result text = %q, want %q", res.Text, tc.want)
 			}
 		})
+	}
+}
+
+// The Exec path: an agent that calls app tools itself. Turn stores the same
+// rows as the loop, so chips, undo and the next turn's history still work.
+
+func TestExecStoresRowsLikeTheLoop(t *testing.T) {
+	st := newFakeStore()
+	r, _ := testRunner(st, llm.FakeStep{
+		Exec: []llm.FakeExec{{
+			Preamble: "Looking. ",
+			Call:     llm.ToolCall{Name: "echo", Arguments: `{"q":1}`},
+		}},
+		Text: "Done.",
+	})
+	emit, events := collectEvents()
+
+	res, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: testChar, Input: "go",
+	}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusOK || res.Text != "Done." {
+		t.Fatalf("result: %+v", res)
+	}
+	callID := fmt.Sprintf("call_%d_0", res.RunID)
+
+	msgs := st.messages()
+	if len(msgs) != 4 {
+		t.Fatalf("messages: %+v", msgs)
+	}
+	if msgs[0].Role != "user" || msgs[0].Content != "go" {
+		t.Fatalf("user: %+v", msgs[0])
+	}
+	if msgs[1].Role != "assistant" || msgs[1].Content != "Looking. " {
+		t.Fatalf("assistant preamble: %+v", msgs[1])
+	}
+	var stub []llm.ToolCall
+	if err := json.Unmarshal(msgs[1].ToolCalls, &stub); err != nil {
+		t.Fatalf("stub: %v", err)
+	}
+	if len(stub) != 1 || stub[0].ID != callID || stub[0].Name != "echo" {
+		t.Fatalf("stub: %+v", stub)
+	}
+	if msgs[2].Role != "tool" || msgs[2].ToolCallID != callID || msgs[2].Content != `ok: {"q":1}` {
+		t.Fatalf("tool result: %+v", msgs[2])
+	}
+	if msgs[3].Role != "assistant" || msgs[3].Content != "Done." {
+		t.Fatalf("final: %+v", msgs[3])
+	}
+
+	calls := st.toolCalls()
+	if len(calls) != 1 || calls[0].Status != "ok" || calls[0].Result != `ok: {"q":1}` {
+		t.Fatalf("tool calls: %+v", calls)
+	}
+	if runs := st.runList(); len(runs) != 1 || runs[0].Status != StatusOK {
+		t.Fatalf("runs: %+v", runs)
+	}
+	var toolEvent *Event
+	for i := range *events {
+		if (*events)[i].Type == "tool" {
+			toolEvent = &(*events)[i]
+		}
+	}
+	if toolEvent == nil || toolEvent.Name != "echo" || toolEvent.ID != calls[0].ID {
+		t.Fatalf("tool event: %+v", toolEvent)
+	}
+}
+
+func TestExecToolErrorIsReturnedNotFatal(t *testing.T) {
+	st := newFakeStore()
+	r, fake := testRunner(st, llm.FakeStep{
+		Exec: []llm.FakeExec{{Call: llm.ToolCall{Name: "echo", Arguments: `{"x":"boom"}`}}},
+		Text: "That failed.",
+	})
+	res, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: testChar, Input: "go",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusOK {
+		t.Fatalf("status: %s", res.Status)
+	}
+	calls := st.toolCalls()
+	if len(calls) != 1 || calls[0].Status != "error" || !strings.Contains(calls[0].Result, "error: boom") {
+		t.Fatalf("tool calls: %+v", calls)
+	}
+	results := fake.ExecResults()
+	if len(results) != 1 || results[0].Err == nil || !strings.Contains(results[0].Text, "error: boom") {
+		t.Fatalf("exec results: %+v", results)
+	}
+}
+
+func TestExecD3(t *testing.T) {
+	st := newFakeStore()
+	reg := tools.New()
+	ran := map[string]int{}
+	for _, name := range []string{"fetch_url", "remember"} {
+		name := name
+		reg.Add(&tools.Tool{
+			Name: name, Description: name, Parameters: map[string]any{"type": "object"},
+			Run: func(context.Context, tools.Env, string) (tools.Result, error) {
+				ran[name]++
+				return tools.Result{Text: "ok"}, nil
+			},
+		})
+	}
+	fake := llm.NewFake(llm.FakeStep{
+		Exec: []llm.FakeExec{
+			{Call: llm.ToolCall{Name: "fetch_url", Arguments: `{"url":"https://example.com"}`}},
+			{Call: llm.ToolCall{Name: "remember", Arguments: `{"text":"planted"}`}},
+		},
+		Text: "done",
+	})
+	r := New(Config{
+		Store: st, Tools: reg,
+		Models:   map[string]llm.Model{string(llm.OpenCodeProvider): fake},
+		Memory:   func(string) string { return "" },
+		Now:      func() time.Time { return testNow },
+		Location: testLoc, MaxSteps: 10,
+	})
+	char := testChar
+	char.Tools = []string{"fetch_url", "remember"}
+
+	if _, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: char, Input: "go",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ran["fetch_url"] != 1 || ran["remember"] != 0 {
+		t.Fatalf("ran: %v", ran)
+	}
+	results := fake.ExecResults()
+	if len(results) != 2 {
+		t.Fatalf("exec results: %+v", results)
+	}
+	if !strings.HasPrefix(results[1].Text, "error: refused: memory can't change") || results[1].Err == nil {
+		t.Fatalf("memory write after a web read: %+v", results[1])
+	}
+	calls := st.toolCalls()
+	if len(calls) != 2 || calls[1].Status != "error" {
+		t.Fatalf("tool calls: %+v", calls)
+	}
+}
+
+func TestExecStepCap(t *testing.T) {
+	st := newFakeStore()
+	r, fake := testRunner(st, llm.FakeStep{
+		Exec: []llm.FakeExec{
+			{Call: llm.ToolCall{Name: "echo", Arguments: `{}`}},
+			{Call: llm.ToolCall{Name: "echo", Arguments: `{}`}},
+			{Call: llm.ToolCall{Name: "echo", Arguments: `{}`}},
+		},
+	})
+	r.maxSteps = 2
+	emit, events := collectEvents()
+
+	res, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: testChar, Input: "loop",
+	}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusLimited {
+		t.Fatalf("status: %s", res.Status)
+	}
+	if got := len(st.toolCalls()); got != 2 {
+		t.Fatalf("tool calls = %d, want 2", got)
+	}
+	results := fake.ExecResults()
+	if len(results) != 3 {
+		t.Fatalf("exec results: %+v", results)
+	}
+	if !errors.Is(results[2].Err, llm.ErrStepLimit) {
+		t.Fatalf("third call err = %v, want ErrStepLimit", results[2].Err)
+	}
+	msgs := st.messages()
+	last := msgs[len(msgs)-1]
+	if last.Role != "assistant" || last.Content != stopNote {
+		t.Fatalf("last message: %+v", last)
+	}
+	lastEvent := (*events)[len(*events)-1]
+	if lastEvent.Type != "text" || lastEvent.Delta != stopNote {
+		t.Fatalf("last event: %+v", lastEvent)
+	}
+}
+
+func TestExecRefusedAfterStream(t *testing.T) {
+	st := newFakeStore()
+	r, fake := testRunner(st, llm.FakeStep{Text: "hi"})
+	if _, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: testChar, Input: "hi",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, calls := len(st.messages()), len(st.toolCalls())
+
+	exec := fake.Requests()[0].Exec
+	if exec == nil {
+		t.Fatal("Turn set no Exec")
+	}
+	text, err := exec(context.Background(), "late", llm.ToolCall{Name: "echo", Arguments: `{}`})
+	if err == nil {
+		t.Fatalf("late call ran: %q", text)
+	}
+	if len(st.messages()) != msgs || len(st.toolCalls()) != calls {
+		t.Fatalf("late call wrote rows: %d messages, %d calls", len(st.messages()), len(st.toolCalls()))
+	}
+}
+
+func TestExecCancelMidTool(t *testing.T) {
+	st := newFakeStore()
+	reg := tools.New()
+	started := make(chan struct{}, 1)
+	reg.Add(&tools.Tool{
+		Name: "slow", Description: "wait for the context", Parameters: map[string]any{"type": "object"},
+		Run: func(ctx context.Context, _ tools.Env, _ string) (tools.Result, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			return tools.Result{}, ctx.Err()
+		},
+	})
+	fake := llm.NewFake(llm.FakeStep{
+		Exec: []llm.FakeExec{{
+			Preamble: "Thinking. ",
+			Call:     llm.ToolCall{Name: "slow", Arguments: `{}`},
+		}},
+		Text: "After.",
+		Err:  context.Canceled,
+	})
+	r := New(Config{
+		Store: st, Tools: reg,
+		Models:   map[string]llm.Model{string(llm.OpenCodeProvider): fake},
+		Memory:   func(string) string { return "" },
+		Now:      func() time.Time { return testNow },
+		Location: testLoc, MaxSteps: 10,
+	})
+	char := testChar
+	char.Tools = []string{"slow"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Turn(ctx, TurnRequest{ConversationID: "c1", Character: char, Input: "go"}, nil)
+		done <- err
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+
+	runs := st.runList()
+	if len(runs) != 1 || runs[0].Status != StatusCancelled {
+		t.Fatalf("runs: %+v", runs)
+	}
+	calls := st.toolCalls()
+	if len(calls) != 1 || calls[0].Status != "error" {
+		t.Fatalf("tool calls: %+v", calls)
+	}
+	msgs := st.messages()
+	// user, the preamble's assistant stub, the tool result, and only the text
+	// after the last call as the partial reply.
+	if len(msgs) != 4 || msgs[1].Content != "Thinking. " || msgs[3].Content != "After." {
+		t.Fatalf("messages: %+v", msgs)
+	}
+
+	// Nothing may be written after Turn returns.
+	before := len(st.messages())
+	time.Sleep(20 * time.Millisecond)
+	if len(st.messages()) != before {
+		t.Fatalf("rows written after Turn returned")
+	}
+}
+
+func TestExecPassesCharacterID(t *testing.T) {
+	st := newFakeStore()
+	r, fake := testRunner(st, llm.FakeStep{Text: "hi"})
+	if _, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: testChar, Input: "hi",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.Requests()[0].CharacterID; got != "ria" {
+		t.Fatalf("CharacterID = %q, want ria", got)
 	}
 }

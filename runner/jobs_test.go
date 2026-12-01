@@ -595,8 +595,8 @@ func TestCloseRunsWithoutDailyAgent(t *testing.T) {
 	if _, err := st.CreateConversation(ctx, store.Conversation{ID: "s1", CharacterID: "socrates"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddMessage(ctx, store.Message{ConversationID: "s1", Role: "user", Content: "I like Plato.",
-		CreatedAt: At(yesterday, 12*time.Hour, testLoc)}); err != nil {
+	if _, err := st.AddMessageAt(ctx, store.Message{ConversationID: "s1", Role: "user", Content: "I like Plato."},
+		At(yesterday, 12*time.Hour, testLoc)); err != nil {
 		t.Fatal(err)
 	}
 

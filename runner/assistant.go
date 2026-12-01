@@ -334,23 +334,43 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		SourceMessageID: &userMsg.ID, Embedder: r.embedder,
 	}
 
-	var usage llm.Usage
-	var lastText string // the last words actually spoken (for errors and the cap)
-	usage.InputTokens += gateUsage.InputTokens
-	usage.OutputTokens += gateUsage.OutputTokens
-	webRead := false // a page or search result may carry planted instructions
+	st := &turnState{convID: conv.ID, runID: runID, env: env, emit: emit}
+	st.usage.InputTokens += gateUsage.InputTokens
+	st.usage.OutputTokens += gateUsage.OutputTokens
+
+	mreq := llm.Request{
+		Model: modelName, System: cctx.System, Messages: msgs,
+		Tools: r.tools.Specs(toolNames), Session: conv.ID, CharacterID: req.Character.ID,
+	}
 	for step := 0; step < r.maxSteps; step++ {
-		var partial strings.Builder
-		resp, err := model.Stream(ctx, llm.Request{
-			Model: modelName, System: cctx.System, Messages: msgs,
-			Tools: r.tools.Specs(toolNames), Session: conv.ID,
-		}, func(text string) {
-			partial.WriteString(text)
+		st.beginStream()
+		mreq.Messages = msgs
+		mreq.Exec = func(ctx context.Context, preamble string, tc llm.ToolCall) (string, error) {
+			return r.execTool(ctx, st, preamble, tc)
+		}
+		resp, err := model.Stream(ctx, mreq, func(text string) {
+			st.addText(text)
 			emit(Event{Type: "text", Delta: text})
 		})
+		st.endStream()
+		st.usage.InputTokens += resp.Usage.InputTokens
+		st.usage.OutputTokens += resp.Usage.OutputTokens
+
+		fatal, limited := st.state()
+		if fatal != nil {
+			r.finish(ctx, runID, StatusError, fatal.Error(), st.usage)
+			result.Status = StatusError
+			result.Usage = st.usage
+			result.Text = st.lastSpoken()
+			return result, fatal
+		}
+		if limited {
+			// The step cap already stopped the agent; say so below.
+			break
+		}
 		if err != nil {
-			if partial.Len() > 0 {
-				if m, saveErr := r.addAssistant(ctx, conv.ID, runID, partial.String(), nil); saveErr == nil {
+			if text := st.partialText(); text != "" {
+				if m, saveErr := r.addAssistant(ctx, conv.ID, runID, text, nil); saveErr == nil {
 					result.AssistantMessageID = m.ID
 				}
 			}
@@ -358,17 +378,15 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 			if ctx.Err() != nil {
 				status = StatusCancelled
 			}
-			r.finish(ctx, runID, status, err.Error(), usage)
+			r.finish(ctx, runID, status, err.Error(), st.usage)
 			result.Status = status
-			result.Usage = usage
-			result.Text = lastText
+			result.Usage = st.usage
+			result.Text = st.lastSpoken()
 			return result, err
 		}
 
-		usage.InputTokens += resp.Usage.InputTokens
-		usage.OutputTokens += resp.Usage.OutputTokens
 		if resp.Text != "" {
-			lastText = resp.Text
+			st.setLastSpoken(resp.Text)
 		}
 		// Fill missing ids before persisting, so the stored assistant call and
 		// the stored tool result carry the same id.
@@ -381,7 +399,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		if resp.Text != "" || len(resp.ToolCalls) > 0 {
 			m, err := r.addAssistant(ctx, conv.ID, runID, resp.Text, resp.ToolCalls)
 			if err != nil {
-				r.finish(ctx, runID, StatusError, err.Error(), usage)
+				r.finish(ctx, runID, StatusError, err.Error(), st.usage)
 				result.Status = StatusError
 				return result, err
 			}
@@ -392,9 +410,9 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 			// The terminal answer is the final reply; a preamble before a tool
 			// call is not.
 			result.Text = resp.Text
-			r.finish(ctx, runID, StatusOK, "", usage)
+			r.finish(ctx, runID, StatusOK, "", st.usage)
 			result.Status = StatusOK
-			result.Usage = usage
+			result.Usage = st.usage
 			return result, nil
 		}
 
@@ -402,51 +420,9 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 			Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning,
 		})
 		for _, tc := range resp.ToolCalls {
-			// The row exists before the tool runs, so a write tool can stamp the
-			// records it creates with this id (the Today panel's undo key).
-			call, err := r.store.StartToolCall(ctx, store.ToolCall{
-				RunID: runID, Name: tc.Name, Args: traceArgs(tc.Arguments),
-			})
+			content, _, err := r.runTool(ctx, st, tc)
 			if err != nil {
-				r.finish(ctx, runID, StatusError, err.Error(), usage)
-				result.Status = StatusError
-				return result, err
-			}
-			emit(Event{Type: "tool", Name: tc.Name, Args: tc.Arguments, ID: call.ID})
-
-			env.ToolCallID = call.ID
-			var res tools.Result
-			var toolErr error
-			if webRead && (tc.Name == "remember" || tc.Name == "forget" || tc.Name == "undo") {
-				// D3: web content must never reach memory directly. The user can say it in their next message.
-				toolErr = errors.New("refused: memory can't change in the same turn as reading the web; ask the user to confirm it in their own message")
-			} else {
-				res, toolErr = r.tools.Run(ctx, env, tc.Name, tc.Arguments)
-			}
-			if tc.Name == "web_search" || tc.Name == "fetch_url" {
-				webRead = true
-			}
-			status, out := "ok", res.Text
-			var undo []byte
-			if toolErr != nil {
-				status = "error"
-				out = "error: " + toolErr.Error()
-			} else if len(res.Undo) > 0 {
-				undo, _ = json.Marshal(res.Undo)
-			}
-			if err := r.store.FinishToolCall(ctx, call.ID, out, undo, status); err != nil {
-				r.finish(ctx, runID, StatusError, err.Error(), usage)
-				result.Status = StatusError
-				return result, err
-			}
-			content := out
-			if undo != nil {
-				content += fmt.Sprintf("\n\n(undo: tool_call_id=%d)", call.ID)
-			}
-			if _, err := r.store.AddMessage(ctx, store.Message{
-				ConversationID: conv.ID, Role: "tool", Content: content, ToolCallID: tc.ID, RunID: &runID,
-			}); err != nil {
-				r.finish(ctx, runID, StatusError, err.Error(), usage)
+				r.finish(ctx, runID, StatusError, err.Error(), st.usage)
 				result.Status = StatusError
 				return result, err
 			}
@@ -457,16 +433,187 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 	emit(Event{Type: "text", Delta: stopNote})
 	m, err := r.addAssistant(ctx, conv.ID, runID, stopNote, nil)
 	if err != nil {
-		r.finish(ctx, runID, StatusError, err.Error(), usage)
+		r.finish(ctx, runID, StatusError, err.Error(), st.usage)
 		result.Status = StatusError
 		return result, err
 	}
 	result.AssistantMessageID = m.ID
-	r.finish(ctx, runID, StatusLimited, "", usage)
+	r.finish(ctx, runID, StatusLimited, "", st.usage)
 	result.Status = StatusLimited
-	result.Usage = usage
-	result.Text = lastText
+	result.Usage = st.usage
+	result.Text = st.lastSpoken()
 	return result, nil
+}
+
+// turnState is what Turn, runTool and the Exec closure share for one turn. The
+// Exec closure runs on the agent adapter's own goroutine, so everything both it
+// and Turn touch sits behind mu.
+type turnState struct {
+	convID string
+	runID  int64
+	env    tools.Env
+	emit   func(Event)
+	// usage is Turn's own: only its goroutine adds to it.
+	usage llm.Usage
+	// webRead is set once a page or search result may carry planted
+	// instructions. The adapter runs one Exec call at a time, so only one
+	// goroutine touches it.
+	webRead bool
+
+	mu      sync.Mutex
+	partial strings.Builder // text streamed since the last tool call
+	last    string          // the last words actually spoken
+	done    bool            // Stream returned: no further calls run
+	calls   int             // tool calls made through Exec in this stream
+	limited bool            // the step cap was hit
+	fatal   error           // a store failure, which fails the turn
+}
+
+func (t *turnState) beginStream() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.partial.Reset()
+	t.done = false
+	t.calls = 0
+}
+
+func (t *turnState) endStream() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.done = true
+}
+
+func (t *turnState) addText(text string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.partial.WriteString(text)
+}
+
+func (t *turnState) resetPartial() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.partial.Reset()
+}
+
+func (t *turnState) partialText() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.partial.String()
+}
+
+func (t *turnState) setLastSpoken(text string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.last = text
+}
+
+func (t *turnState) lastSpoken() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.last
+}
+
+func (t *turnState) setFatal(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fatal = err
+}
+
+// state is how Turn reads the turn's outcome after Stream returns.
+func (t *turnState) state() (fatal error, limited bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fatal, t.limited
+}
+
+// execTool is the runner side of llm.Request.Exec: one agent-initiated call,
+// stored and run exactly like a call the loop reads from a response.
+func (r *Runner) execTool(ctx context.Context, t *turnState, preamble string, tc llm.ToolCall) (string, error) {
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return "", errors.New("turn: tool call after the turn ended")
+	}
+	if t.calls >= r.maxSteps {
+		t.limited = true
+		t.mu.Unlock()
+		return "error: stopped: too many tool steps", fmt.Errorf("%w", llm.ErrStepLimit)
+	}
+	n := t.calls
+	t.calls++
+	t.mu.Unlock()
+
+	// The same id shape the loop gives a call the model left unnamed, so the
+	// stub, the row and the tool message agree.
+	tc.ID = fmt.Sprintf("call_%d_%d", t.runID, n)
+	if _, err := r.addAssistant(ctx, t.convID, t.runID, preamble, []llm.ToolCall{tc}); err != nil {
+		t.setFatal(err)
+		return "error: " + err.Error(), err
+	}
+	if preamble != "" {
+		t.setLastSpoken(preamble)
+	}
+	t.resetPartial()
+
+	content, failed, err := r.runTool(ctx, t, tc)
+	if err != nil {
+		t.setFatal(err)
+		return "error: " + err.Error(), err
+	}
+	if failed {
+		return content, fmt.Errorf("%s failed", tc.Name)
+	}
+	return content, nil
+}
+
+// runTool is one stored tool call: the row, the D3 check, the tool itself, the
+// finished row and the tool message. The loop and the agent's Exec path share
+// it. A non-nil err is a store failure that fails the turn; failed means the
+// tool itself reported an error, which the model reads and carries on from.
+func (r *Runner) runTool(ctx context.Context, t *turnState, tc llm.ToolCall) (content string, failed bool, err error) {
+	// The row exists before the tool runs, so a write tool can stamp the
+	// records it creates with this id (the Today panel's undo key).
+	call, err := r.store.StartToolCall(ctx, store.ToolCall{
+		RunID: t.runID, Name: tc.Name, Args: traceArgs(tc.Arguments),
+	})
+	if err != nil {
+		return "", false, err
+	}
+	t.emit(Event{Type: "tool", Name: tc.Name, Args: tc.Arguments, ID: call.ID})
+
+	t.env.ToolCallID = call.ID
+	var res tools.Result
+	var toolErr error
+	if t.webRead && (tc.Name == "remember" || tc.Name == "forget" || tc.Name == "undo") {
+		// D3: web content must never reach memory directly. The user can say it in their next message.
+		toolErr = errors.New("refused: memory can't change in the same turn as reading the web; ask the user to confirm it in their own message")
+	} else {
+		res, toolErr = r.tools.Run(ctx, t.env, tc.Name, tc.Arguments)
+	}
+	if tc.Name == "web_search" || tc.Name == "fetch_url" {
+		t.webRead = true
+	}
+	status, out := "ok", res.Text
+	var undo []byte
+	if toolErr != nil {
+		status = "error"
+		out = "error: " + toolErr.Error()
+	} else if len(res.Undo) > 0 {
+		undo, _ = json.Marshal(res.Undo)
+	}
+	if err := r.store.FinishToolCall(ctx, call.ID, out, undo, status); err != nil {
+		return "", false, err
+	}
+	content = out
+	if undo != nil {
+		content += fmt.Sprintf("\n\n(undo: tool_call_id=%d)", call.ID)
+	}
+	if _, err := r.store.AddMessage(ctx, store.Message{
+		ConversationID: t.convID, Role: "tool", Content: content, ToolCallID: tc.ID, RunID: &t.runID,
+	}); err != nil {
+		return "", false, err
+	}
+	return content, toolErr != nil, nil
 }
 
 // Model returns the adapter for a provider (the background jobs run on the

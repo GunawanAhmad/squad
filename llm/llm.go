@@ -5,6 +5,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
 
 // Message is one stored conversation message in the neutral format.
@@ -42,7 +43,18 @@ type Request struct {
 	Messages []Message
 	Tools    []ToolSpec
 	Session  string // provider session header; unused by Claude
+	// CharacterID picks the agent's working folder for providers that run one.
+	CharacterID string
+	// Exec runs one tool call for an agent that calls tools itself. preamble is
+	// the text streamed since the previous call. The string is always what the
+	// agent sees; a non-nil error marks it as a failed call. Stream never calls
+	// onText and Exec at the same time.
+	Exec func(ctx context.Context, preamble string, call ToolCall) (string, error)
 }
+
+// ErrStepLimit is the error a Request.Exec returns once the turn's step cap is
+// reached, so the adapter can tell that case from a tool failure.
+var ErrStepLimit = errors.New("too many tool steps")
 
 type Response struct {
 	Text      string // full text of this model response
