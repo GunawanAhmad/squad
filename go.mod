@@ -3,6 +3,7 @@ module squad
 go 1.27.3
 
 require (
+	github.com/coder/acp-go-sdk v0.20.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/openai/openai-go/v3 v3.98.0
