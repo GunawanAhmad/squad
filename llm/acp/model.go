@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,11 +118,17 @@ func (m *Model) Stream(ctx context.Context, req llm.Request, onText func(string)
 		// In this order: the session ends, the agent's stored transcript goes,
 		// and the token stops working. Chat sessions are never resumed.
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _ = conn.CloseSession(cctx, sdk.CloseSessionRequest{SessionId: session.SessionId})
+		if _, err := conn.CloseSession(cctx, sdk.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+			// A dead process fails this too; the turn's own error says more.
+			log.Printf("%s agent: session/close %s: %v", m.f.name, session.SessionId, err)
+		}
 		cancel()
 		if m.f.cleanup != nil {
-			// Nothing to do when it fails: the next turn starts a new session.
-			_ = m.f.cleanup(m.cfg.Home, cwd, session.SessionId)
+			// The turn is already answered; a leaked session shows up here,
+			// it must not fail the reply.
+			if err := m.f.cleanup(m.cfg.Home, cwd, session.SessionId); err != nil {
+				log.Printf("%s agent: deleting session %s: %v", m.f.name, session.SessionId, err)
+			}
 		}
 		revoke()
 		unregister()
@@ -132,6 +139,10 @@ func (m *Model) Stream(ctx context.Context, req llm.Request, onText func(string)
 	}
 	return t.prompt(m.f.prompt(req.System, Transcript(req.Messages)))
 }
+
+// stoppedText is what an agent's tool call gets once the turn is over: a normal
+// failed result, so the agent can wind down instead of waiting.
+const stoppedText = "error: the turn was stopped"
 
 // authRequired reports session/new's sign-in error (-32000).
 func authRequired(err error) bool {
@@ -145,8 +156,14 @@ type promptResult struct {
 	err  error
 }
 
-// turn is one Stream call: its session, its streamed text, and the one mutex
-// that keeps text and tool calls from interleaving.
+// turn is one Stream call: its session, its streamed text, and the mutex that
+// keeps text and tool calls from interleaving.
+//
+// mu is held for onText and for the whole Exec call, because both write to the
+// turn's one NDJSON stream. The agent's connection delivers every session's
+// notifications on a single goroutine, so nothing else may take mu: a
+// tool_call update (or one turn's text) must not wait behind another tool's
+// Exec, or a room's reply would wait for a 1:1 chat's fetch_url.
 type turn struct {
 	m      *Model
 	f      flavor
@@ -158,10 +175,12 @@ type turn struct {
 	sessionID sdk.SessionId
 	exitedCh  chan error
 
-	mu   sync.Mutex
-	buf  strings.Builder
-	seen []string      // tool_call names waiting for their MCP call
-	done chan struct{} // closed and replaced on every tool_call
+	mu  sync.Mutex // text buffer and onText only
+	buf strings.Builder
+
+	seenMu sync.Mutex
+	seen   []string      // tool_call names waiting for their MCP call
+	ready  chan struct{} // closed and replaced on every tool_call
 
 	cancelMu  sync.Mutex
 	abortErr  error
@@ -364,20 +383,30 @@ func (t *turn) stepLimited() bool {
 }
 
 func (t *turn) exitErrValue() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.cancelMu.Lock()
+	defer t.cancelMu.Unlock()
 	return t.exitErr
+}
+
+// stopped reports that the turn was cancelled or timed out: no new tool call
+// may start, though one already running is allowed to finish its row.
+func (t *turn) stopped() bool {
+	t.cancelMu.Lock()
+	defer t.cancelMu.Unlock()
+	return t.cancelled
 }
 
 // update is the agent's session/update, on the ACP reader goroutine. Text goes
 // to onText under the same mutex Exec holds, so a tool chip always lands after
-// the text that came before the call.
+// the text that came before the call. A tool_call takes only seenMu: it writes
+// nothing, and it must not wait behind a tool that is running.
 func (t *turn) update(n sdk.SessionNotification) {
-	t.mu.Lock()
 	if chunk := n.Update.AgentMessageChunk; chunk != nil && chunk.Content.Text != nil {
 		if text := chunk.Content.Text.Text; text != "" {
+			t.mu.Lock()
 			t.buf.WriteString(text)
 			t.onText(text)
+			t.mu.Unlock()
 		}
 	}
 	if call := n.Update.ToolCall; call != nil {
@@ -385,27 +414,28 @@ func (t *turn) update(n sdk.SessionNotification) {
 		if call.Name != nil && *call.Name != "" {
 			name = *call.Name
 		}
+		t.seenMu.Lock()
 		t.seen = append(t.seen, name)
-		t.notify()
+		t.notifyLocked()
+		t.seenMu.Unlock()
 	}
-	t.mu.Unlock()
 	// Every update, whatever it was, says the agent is alive.
 	t.touch()
 }
 
-// notify wakes the waits for a tool_call update. Caller holds t.mu.
-func (t *turn) notify() {
-	if t.done != nil {
-		close(t.done)
+// notifyLocked wakes the waits for a tool_call update. Caller holds seenMu.
+func (t *turn) notifyLocked() {
+	if t.ready != nil {
+		close(t.ready)
 	}
-	t.done = make(chan struct{})
+	t.ready = make(chan struct{})
 }
 
 // exited is the agent process dying under the session.
 func (t *turn) exited(err error) {
-	t.mu.Lock()
+	t.cancelMu.Lock()
 	t.exitErr = err
-	t.mu.Unlock()
+	t.cancelMu.Unlock()
 	select {
 	case t.exitedCh <- err:
 	default:
@@ -414,6 +444,9 @@ func (t *turn) exited(err error) {
 
 // call is the MCP server's CallFunc: one app tool call for this turn.
 func (t *turn) call(_ context.Context, name, args string) (string, bool) {
+	if t.stopped() {
+		return stoppedText, true
+	}
 	t.waitToolCall(name)
 	if t.req.Exec == nil {
 		return "error: this turn has no tool executor", true
@@ -423,6 +456,13 @@ func (t *turn) call(_ context.Context, name, args string) (string, bool) {
 	// next chunk lands after the chip. One call at a time also keeps the D3
 	// order.
 	t.mu.Lock()
+	if t.stopped() {
+		// Queued behind another call while the turn ended: running it now
+		// would write rows for a turn that is already over, or turn a
+		// cancelled run into an error.
+		t.mu.Unlock()
+		return stoppedText, true
+	}
 	preamble := t.buf.String()
 	t.buf.Reset()
 	t.pauseIdle()
@@ -446,25 +486,27 @@ func (t *turn) markStepLimit() {
 // waitToolCall waits up to ToolWait for the tool_call update that belongs to
 // this call. The MCP call and the ACP update travel different paths, so either
 // can arrive first; the text before the call is only complete once the update
-// has arrived.
+// has arrived. An update that misses the wait is left for a later call of the
+// same tool, which then takes whatever text has arrived so far.
 func (t *turn) waitToolCall(name string) {
 	deadline := time.NewTimer(t.m.cfg.ToolWait)
 	defer deadline.Stop()
 	for {
-		t.mu.Lock()
-		if t.matchSeen(name) {
-			t.mu.Unlock()
+		t.seenMu.Lock()
+		if t.matchSeenLocked(name) {
+			t.seenMu.Unlock()
 			return
 		}
-		wait := t.done
+		wait := t.ready
 		if wait == nil {
 			wait = make(chan struct{})
-			t.done = wait
+			t.ready = wait
 		}
-		t.mu.Unlock()
+		t.seenMu.Unlock()
 		select {
 		case <-wait:
 		case <-deadline.C:
+			log.Printf("%s agent: no tool_call update for %q within %s", t.f.name, name, t.m.cfg.ToolWait)
 			return // take whatever text has arrived
 		case <-t.ctx.Done():
 			return
@@ -472,9 +514,9 @@ func (t *turn) waitToolCall(name string) {
 	}
 }
 
-// matchSeen consumes the first tool_call whose title or name ends in name.
-// Caller holds t.mu.
-func (t *turn) matchSeen(name string) bool {
+// matchSeenLocked consumes the first tool_call whose title or name ends in
+// name. Caller holds seenMu.
+func (t *turn) matchSeenLocked(name string) bool {
 	for i, seen := range t.seen {
 		if strings.HasSuffix(seen, name) {
 			t.seen = append(t.seen[:i], t.seen[i+1:]...)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -544,5 +545,151 @@ func TestStreamConcurrentSessions(t *testing.T) {
 		if text != "text for s1" && text != "text for s2" {
 			t.Fatalf("unexpected session text %q", text)
 		}
+	}
+}
+
+// The agent connection delivers every session's notifications on one
+// goroutine. A tool that is running must not hold that goroutine: one chat's
+// fetch_url would otherwise stall a room's reply.
+func TestStreamBlockedToolDoesNotStallOtherTurns(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	var prompts atomic.Int32
+	a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		if prompts.Add(1) == 1 {
+			url, token := a.mcpFor(req.SessionId)
+			a.toolCall(req.SessionId, "mcp__squad__echo")
+			go func() {
+				// A second tool_call while the first tool still runs. Before
+				// the seenMu split this update, and with it every other
+				// session's reply, waited for Exec.
+				time.Sleep(100 * time.Millisecond)
+				a.toolCall(req.SessionId, "mcp__squad__echo")
+			}()
+			_, _, err := a.callMCP(ctx, url, token, "echo", map[string]any{})
+			return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, err
+		}
+		a.say(req.SessionId, "B is fine")
+		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+	}
+	m := newTestModel(t, a, Config{})
+
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := m.Stream(context.Background(), llm.Request{
+			Model: "a", Tools: echoSpec(),
+			Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+				started <- struct{}{}
+				<-release
+				return "ok", nil
+			},
+		}, nil)
+		doneA <- err
+	}()
+	<-started
+	// Let the second tool_call reach the connection and wait behind the tool.
+	time.Sleep(150 * time.Millisecond)
+
+	var got chunks
+	doneB := make(chan error, 1)
+	go func() {
+		_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, got.add)
+		doneB <- err
+	}()
+	select {
+	case err := <-doneB:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("one turn's running tool stalled another turn")
+	}
+	if got.joined() != "B is fine" {
+		t.Fatalf("B text = %q", got.joined())
+	}
+
+	close(release)
+	if err := <-doneA; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The turn timer is the only guard while a tool runs (the idle timer pauses).
+func TestStreamTurnTimeoutDuringTool(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		url, token := a.mcpFor(req.SessionId)
+		a.toolCall(req.SessionId, "mcp__squad__echo")
+		_, _, _ = a.callMCP(ctx, url, token, "echo", map[string]any{})
+		select {
+		case <-a.cancelled:
+			return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
+		default:
+			return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+		}
+	}
+	m := newTestModel(t, a, Config{TurnTimeout: 50 * time.Millisecond, IdleTimeout: time.Hour})
+
+	var finished atomic.Bool
+	start := time.Now()
+	_, err := m.Stream(context.Background(), llm.Request{
+		Model: "a", Tools: echoSpec(),
+		Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+			time.Sleep(200 * time.Millisecond)
+			finished.Store(true)
+			return "ok", nil
+		},
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "timed out (turn)") {
+		t.Fatalf("err = %v, want the turn timeout", err)
+	}
+	if ids := a.cancelIDs(); len(ids) != 1 {
+		t.Fatalf("cancel sent %d times, want once", len(ids))
+	}
+	// A tool already running finishes its row; Stream must not return with it
+	// still writing.
+	if !finished.Load() || time.Since(start) < 200*time.Millisecond {
+		t.Fatal("Stream returned while its tool was still running")
+	}
+}
+
+// A call that only reaches the MCP server after Stop must not run: its row
+// would land after the turn, and its failed store write would flip a cancelled
+// run to error.
+func TestStreamNoToolCallAfterStop(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		url, token := a.mcpFor(req.SessionId)
+		<-a.cancelled // the user pressed Stop
+		// The agent ignores the cancel and calls one more tool.
+		_, _, _ = a.callMCP(context.Background(), url, token, "echo", map[string]any{})
+		return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
+	}
+	m := newTestModel(t, a, Config{})
+
+	var execs atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Stream(ctx, llm.Request{
+			Model: "a", Tools: echoSpec(),
+			Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+				execs.Add(1)
+				return "ok", nil
+			},
+		}, nil)
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if got := execs.Load(); got != 0 {
+		t.Fatalf("Exec ran %d times after the turn stopped", got)
 	}
 }
