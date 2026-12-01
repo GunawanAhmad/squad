@@ -24,6 +24,7 @@ type fakeAgent struct {
 	configOptions []sdk.SessionConfigOption
 	onPrompt      func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error)
 	onCancel      func(id sdk.SessionId)
+	onClose       func(id sdk.SessionId)
 
 	mu      sync.Mutex
 	conn    *sdk.AgentSideConnection
@@ -295,7 +296,11 @@ func (a *fakeAgent) Cancel(_ context.Context, n sdk.CancelNotification) error {
 func (a *fakeAgent) CloseSession(_ context.Context, req sdk.CloseSessionRequest) (sdk.CloseSessionResponse, error) {
 	a.mu.Lock()
 	a.closes = append(a.closes, req.SessionId)
+	onClose := a.onClose
 	a.mu.Unlock()
+	if onClose != nil {
+		onClose(req.SessionId)
+	}
 	return sdk.CloseSessionResponse{}, nil
 }
 

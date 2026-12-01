@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 
 	sdk "github.com/coder/acp-go-sdk"
 )
@@ -72,17 +73,23 @@ func NewOpenCode(cfg Config, bin string, apiKey string) (*Model, error) {
 	return newModel(f, cfg), nil
 }
 
-// pruneOpenCodeSessions deletes every session left in the agent home. A turn
-// deletes its own session, so anything still there is from a crash or a
-// failed delete; the home holds only chats.
+// pruneOpenCodeSessions deletes the sessions a crash left in the agent home.
+// A turn deletes its own session, so anything this old is finished; the age
+// keeps a sweep from touching a session another app instance on the same home
+// is still running.
 //
-// Shortcut: it wipes the whole home's sessions. Narrow it when task sessions
-// share this home.
+// Shortcut: it wipes every old session in the home. Narrow it when task
+// sessions share this home.
 func pruneOpenCodeSessions(bin, home string) {
-	if err := openCodeDB(bin, home, "delete from session"); err != nil {
+	cutoff := time.Now().Add(-pruneAge).UnixMilli()
+	if err := openCodeDB(bin, home, fmt.Sprintf("delete from session where time_updated < %d", cutoff)); err != nil {
 		log.Printf("opencode: pruning stored sessions: %v", err)
 	}
 }
+
+// pruneAge is how long a session must have been idle before the startup sweep
+// may delete it: twice the longest a turn can run.
+const pruneAge = 10 * time.Minute
 
 // openCodeCleanup deletes the session from OpenCode's own storage. It has no
 // session/delete, and session/close leaves the conversation in its database:

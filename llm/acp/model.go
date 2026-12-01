@@ -115,6 +115,9 @@ func (m *Model) Stream(ctx context.Context, req llm.Request, onText func(string)
 	t.sessionID = session.SessionId
 	unregister := m.proc.register(session.SessionId, t)
 	defer func() {
+		// The prompt has returned: an MCP request still in flight must not run
+		// a tool or write rows for a turn that is already answered.
+		t.endTurn()
 		// In this order: the session ends, the agent's stored transcript goes,
 		// and the token stops working. Chat sessions are never resumed.
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -161,9 +164,11 @@ type promptResult struct {
 //
 // mu is held for onText and for the whole Exec call, because both write to the
 // turn's one NDJSON stream. The agent's connection delivers every session's
-// notifications on a single goroutine, so nothing else may take mu: a
-// tool_call update (or one turn's text) must not wait behind another tool's
-// Exec, or a room's reply would wait for a 1:1 chat's fetch_url.
+// notifications on a single goroutine, so nothing that does not write may take
+// mu: a tool_call update must not wait behind a tool's Exec, or a room's reply
+// would wait for a 1:1 chat's fetch_url. A text chunk for the same session
+// does wait, because the stream's order depends on it; neither pinned agent
+// streams text while its tool runs.
 type turn struct {
 	m      *Model
 	f      flavor
@@ -475,6 +480,13 @@ func (t *turn) call(_ context.Context, name, args string) (string, bool) {
 		t.abort(nil) // the runner reads limited from its own counter
 	}
 	return text, err != nil
+}
+
+// endTurn closes the turn to new tool calls once the prompt has returned.
+func (t *turn) endTurn() {
+	t.cancelMu.Lock()
+	t.cancelled = true
+	t.cancelMu.Unlock()
 }
 
 func (t *turn) markStepLimit() {

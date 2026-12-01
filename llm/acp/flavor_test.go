@@ -171,7 +171,7 @@ func TestClaudeCleanupPath(t *testing.T) {
 func TestOpenCodeCleanupUsesItsBinary(t *testing.T) {
 	home := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "opencode-fake")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/db-args\"\n"
+	script := "#!/bin/sh\nprintf '%s|' \"$@\" >> \"$HOME/db-args\"; printf '\\n' >> \"$HOME/db-args\"\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -192,10 +192,10 @@ func TestOpenCodeCleanupUsesItsBinary(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("db calls = %q, want the startup prune and one delete", lines)
 	}
-	if lines[0] != "db delete from session" {
+	if !strings.HasPrefix(lines[0], "db|delete from session where time_updated < ") {
 		t.Fatalf("startup prune = %q", lines[0])
 	}
-	if lines[1] != "db delete from session where id = 'ses_1'" {
+	if lines[1] != "db|delete from session where id = 'ses_1'|" {
 		t.Fatalf("delete = %q", lines[1])
 	}
 }
@@ -204,7 +204,7 @@ func TestOpenCodeCleanupUsesItsBinary(t *testing.T) {
 func TestOpenCodeCleanupRejectsStrangeIDs(t *testing.T) {
 	home := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "opencode-fake")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/db-args\"\n"
+	script := "#!/bin/sh\nprintf '%s|' \"$@\" >> \"$HOME/db-args\"; printf '\\n' >> \"$HOME/db-args\"\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

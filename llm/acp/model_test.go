@@ -693,3 +693,107 @@ func TestStreamNoToolCallAfterStop(t *testing.T) {
 		t.Fatalf("Exec ran %d times after the turn stopped", got)
 	}
 }
+
+// A parallel call that was already waiting behind a running tool when the turn
+// timed out must not run either: it is refused once it gets the mutex.
+func TestStreamQueuedToolCallRefusedAfterTimeout(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	type callResult struct {
+		text    string
+		isError bool
+		err     error
+	}
+	second := make(chan callResult, 1)
+	queued := make(chan struct{})
+	a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		url, token := a.mcpFor(req.SessionId)
+		a.toolCall(req.SessionId, "mcp__squad__echo")
+		go func() {
+			// Before the turn timeout, so it passes the first stopped() check
+			// and then queues on the mutex behind the first call.
+			time.Sleep(10 * time.Millisecond)
+			a.toolCall(req.SessionId, "mcp__squad__echo")
+			text, isErr, err := a.callMCP(context.Background(), url, token, "echo", map[string]any{})
+			second <- callResult{text, isErr, err}
+			close(queued)
+		}()
+		_, _, _ = a.callMCP(ctx, url, token, "echo", map[string]any{})
+		<-queued
+		return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
+	}
+	m := newTestModel(t, a, Config{TurnTimeout: 50 * time.Millisecond, IdleTimeout: time.Hour})
+
+	var execs atomic.Int32
+	_, err := m.Stream(context.Background(), llm.Request{
+		Model: "a", Tools: echoSpec(),
+		Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+			execs.Add(1)
+			time.Sleep(300 * time.Millisecond)
+			return "ok", nil
+		},
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "timed out (turn)") {
+		t.Fatalf("err = %v, want the turn timeout", err)
+	}
+	if got := execs.Load(); got != 1 {
+		t.Fatalf("Exec ran %d times, want only the call that was already running", got)
+	}
+	select {
+	case res := <-second:
+		if res.text != stoppedText || !res.isError {
+			t.Fatalf("queued call got (%q, %v), want the stopped result", res.text, res.isError)
+		}
+	default:
+		t.Fatal("the queued call never reached the app")
+	}
+}
+
+// Once the prompt has returned, the session is only being closed: a tool call
+// that arrives in that window must not run and write rows for a finished turn.
+func TestStreamToolCallDuringCloseRefused(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		a.say(req.SessionId, "done")
+		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+	}
+	type callResult struct {
+		text    string
+		isError bool
+		err     error
+	}
+	late := make(chan callResult, 1)
+	a.onClose = func(id sdk.SessionId) {
+		url, token := a.mcpFor(id)
+		text, isErr, err := a.callMCP(context.Background(), url, token, "echo", map[string]any{})
+		late <- callResult{text, isErr, err}
+	}
+	m := newTestModel(t, a, Config{})
+
+	var execs atomic.Int32
+	_, err := m.Stream(context.Background(), llm.Request{
+		Model: "a", Tools: echoSpec(),
+		Exec: func(context.Context, string, llm.ToolCall) (string, error) {
+			execs.Add(1)
+			return "ok", nil
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := execs.Load(); got != 0 {
+		t.Fatalf("Exec ran %d times after the turn ended", got)
+	}
+	select {
+	case res := <-late:
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		if res.text != stoppedText || !res.isError {
+			t.Fatalf("late call got (%q, %v), want the stopped result", res.text, res.isError)
+		}
+	default:
+		t.Fatal("the close-time call never reached the app")
+	}
+}
