@@ -432,14 +432,30 @@ func TestStreamContextCancel(t *testing.T) {
 }
 
 func TestStreamAuthRequired(t *testing.T) {
-	a := newFakeAgent(sdk.McpCapabilities{Http: true})
-	a.authRequired = true
-	a.configOptions = modelOptions("a")
-	m := newTestModel(t, a, Config{})
-	_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "not signed in") || !strings.Contains(err.Error(), "install it") {
-		t.Fatalf("err = %v, want the sign-in instruction", err)
-	}
+	t.Run("session/new", func(t *testing.T) {
+		a := newFakeAgent(sdk.McpCapabilities{Http: true})
+		a.authRequired = true
+		a.configOptions = modelOptions("a")
+		m := newTestModel(t, a, Config{})
+		_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "not signed in") || !strings.Contains(err.Error(), "install it") {
+			t.Fatalf("err = %v, want the sign-in instruction", err)
+		}
+	})
+
+	t.Run("session/prompt", func(t *testing.T) {
+		// Claude Code answers session/new, then refuses the prompt.
+		a := newFakeAgent(sdk.McpCapabilities{Http: true})
+		a.configOptions = modelOptions("a")
+		a.onPrompt = func(context.Context, *fakeAgent, sdk.PromptRequest) (sdk.PromptResponse, error) {
+			return sdk.PromptResponse{}, sdk.NewAuthRequired(nil)
+		}
+		m := newTestModel(t, a, Config{})
+		_, err := m.Stream(context.Background(), llm.Request{Model: "a"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "not signed in") || !strings.Contains(err.Error(), "install it") {
+			t.Fatalf("err = %v, want the sign-in instruction", err)
+		}
+	})
 }
 
 func TestStreamUnknownModel(t *testing.T) {

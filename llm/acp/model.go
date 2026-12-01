@@ -313,6 +313,11 @@ func (t *turn) abort(err error) {
 func (t *turn) finish(r promptResult) (llm.Response, error) {
 	res := t.result(t.f.usage(r.resp))
 	if r.err != nil {
+		// Claude Code answers session/new and then refuses the prompt until
+		// the app home is signed in.
+		if authRequired(r.err) {
+			return res, fmt.Errorf("%s agent is not signed in: %s", t.f.name, t.f.missing)
+		}
 		if err := t.exitErrValue(); err != nil {
 			return res, err
 		}

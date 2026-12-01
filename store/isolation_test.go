@@ -118,7 +118,10 @@ func TestMessagesArePerCharacter(t *testing.T) {
 	if _, err := s.CreateConversation(ctx, store.Conversation{ID: "daily:2026-12-01", CharacterID: "assistant", Day: ptr(day(2026, 12, 1))}); err != nil {
 		t.Fatal(err)
 	}
-	riaMsg, err := s.AddMessage(ctx, store.Message{ConversationID: "ria-chat", Role: "user", Content: "aku pindah ke Jakarta"})
+	// A fixed old instant: this message must not land in the 1 December
+	// logical day the test checks below, whatever the wall clock says.
+	riaMsg, err := s.AddMessageAt(ctx, store.Message{ConversationID: "ria-chat", Role: "user", Content: "aku pindah ke Jakarta"},
+		time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}

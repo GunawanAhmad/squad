@@ -1,0 +1,120 @@
+package acp
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	sdk "github.com/coder/acp-go-sdk"
+
+	"squad/llm"
+)
+
+// claudeBuiltins are Claude Code's own tools, as the installed adapter listed
+// them when nothing was switched off (Task 1's probe). tools: [] is what
+// removes them; this list is the backstop, so a preset that creeps back in
+// still cannot give a character a shell, the file system, or its own web
+// access around the allowlist and D3.
+var claudeBuiltins = []string{
+	"Agent", "Bash", "Edit", "Glob", "Grep", "ListAgents", "Read",
+	"ReportFindings", "ScheduleWakeup", "Skill", "Task", "ToolSearch", "Write",
+	"NotebookEdit", "WebFetch", "WebSearch", "TodoWrite",
+	"CronCreate", "CronDelete", "CronList", "DesignSync", "EnterPlanMode",
+	"EnterWorktree", "ExitPlanMode", "ExitWorktree", "McpTaskCheck", "Monitor",
+	"PushNotification", "RemoteTrigger", "SendMessage", "SendToProject",
+	"SendToProjectContext", "TaskStop", "AskUserQuestion", "BashOutput",
+	"KillShell",
+}
+
+// claudeFlavor is Claude Code over claude-agent-acp. The ACP systemPrompt
+// override replaces Claude Code's own prompt; MCP tools are pre-allowed so the
+// agent does not ask permission for each one.
+var claudeFlavor = flavor{
+	name:    "claude",
+	missing: "run make acp, then HOME=<home> claude auth login",
+	mode:    "",
+	modelID: func(model string) string { return model }, // opus, sonnet, haiku
+	cleanup: claudeCleanup,
+	newSession: func(cwd, system string, mcp sdk.McpServer) sdk.NewSessionRequest {
+		meta, _ := sdk.NewMeta(map[string]any{"claudeCode": map[string]any{
+			"options": map[string]any{
+				"tools":           []string{},
+				"disallowedTools": claudeBuiltins,
+				"allowedTools":    []string{"mcp__squad__*"},
+			},
+		}})
+		return sdk.NewSessionRequest{
+			Cwd:        cwd,
+			McpServers: []sdk.McpServer{mcp},
+			Meta:       meta,
+			SystemPrompt: &sdk.SystemPrompt{
+				Mode:    sdk.SystemPromptModeOverride,
+				Content: []sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: system}}},
+			},
+		}
+	},
+	prompt: func(_, transcript string) []sdk.ContentBlock {
+		return []sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: transcript}}}
+	},
+	usage: func(resp sdk.PromptResponse) llm.Usage {
+		return sdkUsage(resp)
+	},
+}
+
+// NewClaude is the Claude Code model, with its home written first.
+func NewClaude(cfg Config, bin string) (*Model, error) {
+	if err := writeClaudeHome(cfg.Home); err != nil {
+		return nil, err
+	}
+	if bin == "" {
+		bin = "claude-agent-acp"
+	}
+	if cfg.Dial == nil {
+		cfg.Dial = CommandDialer(bin, nil, cfg.Home, agentEnv(cfg.Home), "claude-acp")
+	}
+	f := claudeFlavor
+	// The sign-in command the error names must work as printed: this home.
+	f.missing = fmt.Sprintf("run make acp, then HOME=%s claude auth login", cfg.Home)
+	return newModel(f, cfg), nil
+}
+
+// claudeCleanup deletes the session's transcript, so a chat's turns never pile
+// up in the app's Claude Code home. Claude Code also stores subagent
+// transcripts and tool results under a folder named after the session.
+func claudeCleanup(home, cwd string, id sdk.SessionId) error {
+	dir := filepath.Join(home, ".claude", "projects", claudeProjectDir(cwd))
+	if err := os.Remove(filepath.Join(dir, string(id)+".jsonl")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	_ = os.RemoveAll(filepath.Join(dir, string(id)))
+	return nil
+}
+
+// claudeProjectDir is how Claude Code names a cwd's folder: every character
+// that is not a letter or a digit becomes a dash.
+func claudeProjectDir(cwd string) string {
+	var b strings.Builder
+	for _, r := range cwd {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('-')
+		}
+	}
+	return b.String()
+}
+
+// sdkUsage reads the token counts an ACP agent reported for a prompt.
+func sdkUsage(resp sdk.PromptResponse) llm.Usage {
+	if resp.Usage == nil {
+		return llm.Usage{}
+	}
+	return llm.Usage{
+		InputTokens:  int(resp.Usage.InputTokens),
+		OutputTokens: int(resp.Usage.OutputTokens),
+	}
+}

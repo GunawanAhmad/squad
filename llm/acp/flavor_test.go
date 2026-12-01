@@ -1,0 +1,166 @@
+package acp
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	sdk "github.com/coder/acp-go-sdk"
+)
+
+func TestClaudeSessionRequest(t *testing.T) {
+	srv := sdk.McpServer{Http: &sdk.McpServerHttpInline{Type: "http", Name: "squad", Url: "http://127.0.0.1:1/mcp"}}
+	req := claudeFlavor.newSession("/w", "SYS", srv)
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	sp, ok := doc["systemPrompt"].(map[string]any)
+	if !ok {
+		t.Fatalf("no systemPrompt: %s", raw)
+	}
+	if sp["mode"] != "override" {
+		t.Fatalf("systemPrompt.mode = %v, want override", sp["mode"])
+	}
+	content, _ := sp["content"].([]any)
+	if len(content) != 1 || content[0].(map[string]any)["text"] != "SYS" {
+		t.Fatalf("systemPrompt.content = %v", content)
+	}
+
+	meta, _ := doc["_meta"].(map[string]any)
+	claudeCode, _ := meta["claudeCode"].(map[string]any)
+	options, _ := claudeCode["options"].(map[string]any)
+	if tools, ok := options["tools"].([]any); !ok || len(tools) != 0 {
+		t.Fatalf("options.tools = %v, want an empty list", options["tools"])
+	}
+	allowed, _ := options["allowedTools"].([]any)
+	if len(allowed) != 1 || allowed[0] != "mcp__squad__*" {
+		t.Fatalf("options.allowedTools = %v", options["allowedTools"])
+	}
+	if disallowed, _ := options["disallowedTools"].([]any); len(disallowed) == 0 {
+		t.Fatal("options.disallowedTools is empty")
+	}
+}
+
+func TestOpenCodePrompt(t *testing.T) {
+	blocks := openCodeFlavor.prompt("SYS", "TRANSCRIPT")
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %d, want 2", len(blocks))
+	}
+	if got := blocks[0].Text.Text; got != "<instructions>\nSYS\n</instructions>" {
+		t.Fatalf("first block = %q", got)
+	}
+	if got := blocks[1].Text.Text; got != "TRANSCRIPT" {
+		t.Fatalf("second block = %q", got)
+	}
+}
+
+func TestOpenCodeModelID(t *testing.T) {
+	if got := openCodeFlavor.modelID("deepseek-v4.1-flash"); got != "opencode-go/deepseek-v4.1-flash" {
+		t.Fatalf("modelID = %q", got)
+	}
+	// A value that already names its provider is left alone.
+	if got := openCodeFlavor.modelID("opencode-go/qwen3.8-max"); got != "opencode-go/qwen3.8-max" {
+		t.Fatalf("modelID = %q", got)
+	}
+}
+
+func TestHomesWritten(t *testing.T) {
+	home := t.TempDir()
+	credDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(credDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	credPath := filepath.Join(credDir, ".credentials.json")
+	cred := []byte(`{"token":"keep-me"}`)
+	if err := os.WriteFile(credPath, cred, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewClaude(Config{Home: home}, "/nonexistent/claude-agent-acp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewOpenCode(Config{Home: home}, "/nonexistent/opencode", "key"); err != nil {
+		t.Fatal(err)
+	}
+
+	settings, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claudeCfg map[string]any
+	if err := json.Unmarshal(settings, &claudeCfg); err != nil {
+		t.Fatal(err)
+	}
+	if claudeCfg["autoMemoryEnabled"] != false {
+		t.Fatalf("claude settings = %s, want autoMemoryEnabled false", settings)
+	}
+
+	got, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(cred) {
+		t.Fatalf("credentials changed: %q -> %q", cred, got)
+	}
+
+	ocRaw, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oc map[string]any
+	if err := json.Unmarshal(ocRaw, &oc); err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := oc["agent"].(map[string]any)
+	squad, _ := agent["squad"].(map[string]any)
+	tools, _ := squad["tools"].(map[string]any)
+	if tools["bash"] != false {
+		t.Fatalf("agent.squad.tools.bash = %v, want false", tools["bash"])
+	}
+	if squad["prompt"] != squadAgentPrompt || squad["mode"] != "primary" {
+		t.Fatalf("agent.squad = %v", squad)
+	}
+	providers, _ := oc["provider"].(map[string]any)
+	provider, _ := providers[openCodeGoProvider].(map[string]any)
+	options, _ := provider["options"].(map[string]any)
+	if options["apiKey"] != "{env:OPENCODE_API_KEY}" {
+		t.Fatalf("provider key = %v", options)
+	}
+}
+
+func TestAgentEnv(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://secret")
+	t.Setenv("XDG_CONFIG_HOME", "/somewhere")
+
+	got := agentEnv("/h", "K=V")
+	want := []string{"PATH=" + os.Getenv("PATH"), "HOME=/h", "K=V"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("agentEnv = %v, want %v", got, want)
+	}
+}
+
+func TestClaudeCleanupPath(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".claude", "projects", "-a-b-c-work-ria")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(dir, "s1.jsonl")
+	if err := os.WriteFile(transcript, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := claudeFlavor.cleanup(home, "/a/b.c/work/ria", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("transcript still there: %v", err)
+	}
+}
