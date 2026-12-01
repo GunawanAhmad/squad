@@ -205,7 +205,7 @@ func (r *Runner) roomGate(ctx context.Context, char Character, listeners []strin
 	if gateID == "" {
 		gateID = modelName // the character's resolved model
 	}
-	gateClient, err := r.modelFor(string(llm.OpenCodeProvider))
+	gateClient, err := r.jobsClient()
 	if err != nil {
 		log.Printf("runner: share gate: %v", err)
 		return nil, &gateTrace{Err: err.Error(), KeptIDs: candidateKeys(candidates)}, llm.Usage{}

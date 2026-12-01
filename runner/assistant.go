@@ -47,6 +47,10 @@ type Config struct {
 	Store  Store
 	Tools  *tools.Registry
 	Models map[string]llm.Model
+	// Jobs is the adapter for background work: the share gate, the day close,
+	// the rolling summary and character drafts. Nil means the OpenCode route
+	// in Models, so tests and the old wiring need no extra handle.
+	Jobs llm.Model
 	// Memory is the always-in-prompt block for one character: profile.md plus
 	// its own core facts. Nil means no memory block.
 	Memory func(characterID string) string
@@ -81,6 +85,7 @@ type Runner struct {
 	store      Store
 	tools      *tools.Registry
 	models     map[string]llm.Model
+	jobs       llm.Model
 	memory     func(string) string
 	profile    func() string
 	jobsModel  string
@@ -104,6 +109,7 @@ func New(cfg Config) *Runner {
 		store:      cfg.Store,
 		tools:      cfg.Tools,
 		models:     cfg.Models,
+		jobs:       cfg.Jobs,
 		memory:     cfg.Memory,
 		profile:    cfg.Profile,
 		jobsModel:  cfg.JobsModel,
@@ -633,8 +639,17 @@ func (r *Runner) JobsModel(set Settings) (llm.Model, string, error) {
 	if id == "" {
 		return nil, "", errors.New("no jobs model configured")
 	}
-	m, err := r.modelFor(string(llm.OpenCodeProvider))
+	m, err := r.jobsClient()
 	return m, id, err
+}
+
+// jobsClient is the background work's adapter: Config.Jobs when set, else the
+// OpenCode route in Models.
+func (r *Runner) jobsClient() (llm.Model, error) {
+	if r.jobs != nil {
+		return r.jobs, nil
+	}
+	return r.modelFor(string(llm.OpenCodeProvider))
 }
 
 func (r *Runner) modelFor(provider string) (llm.Model, error) {

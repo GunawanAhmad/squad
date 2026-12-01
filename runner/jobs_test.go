@@ -12,6 +12,7 @@ import (
 	"squad/llm"
 	"squad/store"
 	"squad/store/storetest"
+	"squad/tools"
 )
 
 // Day-close tests use the real store and the fake model: what matters is
@@ -610,5 +611,53 @@ func TestCloseRunsWithoutDailyAgent(t *testing.T) {
 	e.ExecuteJobs(ctx, plan)
 	if facts, _ := st.Facts(ctx, "socrates", store.FactFilter{Status: []string{"active"}}); len(facts) != 1 || len(fake.Requests()) != 1 {
 		t.Fatalf("facts %+v, model calls %d", facts, len(fake.Requests()))
+	}
+}
+
+// Background work (the share gate, the day close, summaries, drafts) gets its
+// own model handle. A character's turn must not run on it, and the gate must
+// not run on the character's adapter.
+func TestJobsUseJobsHandle(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	if _, err := db.AddFact(ctx, store.Fact{
+		CharacterID: "socrates", Text: "likes tea", Category: "preference", Core: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	charFake := llm.NewFake(llm.FakeStep{Text: "the character's reply"})
+	jobsFake := llm.NewFake(llm.FakeStep{Text: `{"share":[]}`})
+	r := New(Config{
+		Store: db, Tools: tools.New(), DB: db,
+		Models:    map[string]llm.Model{string(llm.OpenCodeProvider): charFake},
+		Jobs:      jobsFake,
+		JobsModel: "jobs-model",
+		Profile:   func() string { return "" },
+		Now:       func() time.Time { return testNow },
+		Location:  testLoc,
+	})
+
+	m, id, err := r.JobsModel(DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m != jobsFake || id != "jobs-model" {
+		t.Fatalf("jobs model: %T %q", m, id)
+	}
+
+	char := Character{ID: "socrates", Name: "Socrates", Provider: "opencode", Model: "fake",
+		Persona: "You are Socrates.", Context: "memory", Tools: []string{"remember"}}
+	if _, err := r.Turn(ctx, TurnRequest{
+		ConversationID: "room:abc:socrates", Character: char, Input: "hello",
+		Speaker: "ria", Listeners: []string{"Ria"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(jobsFake.Requests()); got != 1 {
+		t.Fatalf("jobs requests = %d, want only the gate call", got)
+	}
+	if got := len(charFake.Requests()); got != 1 {
+		t.Fatalf("character requests = %d, want only the turn", got)
 	}
 }
