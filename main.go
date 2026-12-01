@@ -90,24 +90,20 @@ func main() {
 
 	// Chat turns run through real agents over ACP, one process per kind and
 	// one session per turn. Each writes its own home on every start; the
-	// agents get no app environment, only PATH, HOME and their own key.
+	// agents get no app environment, only PATH and HOME.
 	home, err := filepath.Abs("agent-home")
 	if err != nil {
 		log.Fatal(err)
 	}
-	agentTools, err := acp.NewToolServer()
+	agentSet, err := acp.Open(home)
 	if err != nil {
 		log.Fatal(err)
 	}
-	claudeAgent, err := acp.NewClaude(acp.Config{Home: filepath.Join(home, "claude"), Tools: agentTools},
-		filepath.Join(home, "npm", "node_modules", ".bin", "claude-agent-acp"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	openCodeAgent, err := acp.NewOpenCode(acp.Config{Home: filepath.Join(home, "opencode"), Tools: agentTools},
-		"opencode")
-	if err != nil {
-		log.Fatal(err)
+	// Detection fills the catalog in the background: turns never wait for it.
+	go agentSet.Catalog.Refresh(context.Background())
+	if os.Getenv("OPENCODE_API_KEY") != "" {
+		log.Printf("OPENCODE_API_KEY is no longer used: run HOME=%s opencode auth login and pick OpenCode Go",
+			filepath.Join(home, "opencode"))
 	}
 	// The agents are children of this process, each in its own process group,
 	// so `dev` and Ctrl+C do not reach them: stop them here.
@@ -115,20 +111,15 @@ func main() {
 	signal.Notify(stopping, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-stopping
-		_ = claudeAgent.Close()
-		_ = openCodeAgent.Close()
-		_ = agentTools.Close()
+		_ = agentSet.Close()
 		os.Exit(0)
 	}()
 
 	backup := backup.New(backup.Dir)
 	turns := runner.New(runner.Config{
-		Store: db,
-		Tools: toolRegistry,
-		Models: map[string]llm.Model{
-			string(llm.OpenCodeProvider): openCodeAgent,
-			string(llm.ClaudeProvider):   claudeAgent,
-		},
+		Store:  db,
+		Tools:  toolRegistry,
+		Models: agentSet.Models(),
 		// The background work stays on the OpenCode API: one structured call
 		// is cheaper than an agent session, and it has no tools to run.
 		Jobs:       openCodeModel(),

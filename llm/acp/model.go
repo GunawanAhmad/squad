@@ -95,6 +95,10 @@ func newModel(f flavor, cfg Config) *Model {
 // Close kills the agent process.
 func (m *Model) Close() error { return m.proc.close() }
 
+// Name is the agent kind ("claude" | "opencode"), which makes *Model a
+// Detector for the catalog.
+func (m *Model) Name() string { return m.f.name }
+
 // Stream runs one chat turn: a new session in the long-running agent, the
 // persona and history as text, the agent's tool calls through the app's MCP
 // server, and the session closed again whatever happens.
