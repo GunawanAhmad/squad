@@ -3,7 +3,7 @@ import { theme } from './theme';
 // Accent colours become text, links and button fills on a card.
 // readable() lightens (dark theme) or darkens (light theme) any that would fall
 // under WCAG AA (4.5:1) there, so a picked colour can never make a name unreadable.
-const CARD = [0x12, 0x12, 0x1b];
+const CARD = [0x23, 0x23, 0x23];
 const LIGHT_CARD = [0xff, 0xff, 0xff];
 
 function luminance(rgb: number[]) {

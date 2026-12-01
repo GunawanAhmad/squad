@@ -1,5 +1,6 @@
 // Shapes of the Go API (handlers.go).
 import type { Avatar } from './avatar';
+// A reply's state: the speaker's avatar pulses while it is thinking.
 export type PortraitState = 'idle' | 'thinking' | 'talking';
 // The speaker id for the user in rooms and fact provenance.
 export const USER_SPEAKER = 'me';
@@ -12,10 +13,8 @@ export interface Character {
   daily: boolean; // keeps the day: daily thread, check-ins, Today panel
   ui: {
     tagline: string; description: string; accentColor: string; selectLine: string;
-    portrait?: Record<PortraitState, string>; // painted, for shipped characters only
-    avatar?: Avatar; // the drawn avatar used when there is no portrait
+    avatar?: Avatar; // the Notionists face; a stable one is derived from the id when missing
     stats: { label: string; value: number }[]; // value out of 10
-    voice: { pitch: number; rate: number; blipFrequency: number };
   };
 }
 // A marketplace listing (marketplace.go).
@@ -25,7 +24,6 @@ export interface CharacterDraft {
   name: string; tagline: string; description: string; selectLine: string; accentColor: string;
   persona: string; discretion: number; tools: string[]; model: string;
   stats: { label: string; value: number }[];
-  voice: { pitch: number; rate: number; blipFrequency: number };
   avatar: Avatar;
 }
 export interface ToolCall { name: string; args: string; id?: number }

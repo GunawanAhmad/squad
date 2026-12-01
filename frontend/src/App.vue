@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { api } from './api';
-import { play, settings, unlock } from './audio';
 import { readable } from './color';
 import { askNotify, daily, startDaily } from './daily';
 import { theme, toggleTheme } from './theme';
@@ -44,9 +43,6 @@ const roomMembers = (r: Room) =>
   r.members.map((id) => chars.value.find((c) => c.id === id)).filter((c): c is Character => !!c);
 
 onMounted(async () => {
-  // Browsers only allow audio after a user gesture; the first one anywhere unlocks it.
-  window.addEventListener('pointerdown', unlock, { once: true });
-  window.addEventListener('keydown', unlock, { once: true });
   try {
     chars.value = (await api<Character[]>('/api/characters')).map(withAccent);
   } catch (err) {
@@ -66,7 +62,6 @@ onMounted(async () => {
 });
 
 function go(next: Screen) {
-  play(screen.value === 'home' ? 'lock' : 'tick');
   screen.value = next;
 }
 
@@ -84,7 +79,6 @@ function openRoom(r: Room) {
 }
 
 function home() {
-  play('back');
   screen.value = 'home';
 }
 
@@ -298,11 +292,11 @@ const notifyLabel = computed(() => ({
           type="button"
           class="side-item"
           popovertarget="settings-pop"
-          title="Sound and notifications"
-          aria-label="Sound and notifications"
+          title="Notifications"
+          aria-label="Notifications"
         >
-          <span class="side-icon"><AppIcon :name="settings.muted ? 'mute' : 'sound'" /></span>
-          <span class="side-label">Sound & alerts</span>
+          <span class="side-icon"><AppIcon name="bell" /></span>
+          <span class="side-label">Notifications</span>
         </button>
         <button
           type="button"
@@ -322,21 +316,6 @@ const notifyLabel = computed(() => ({
       popover
       class="popover stack"
     >
-      <label class="check"><input
-        v-model="settings.muted"
-        type="checkbox"
-      > Mute sounds</label>
-      <label class="field">
-        <span class="label">Volume</span>
-        <input
-          v-model.number="settings.volume"
-          type="range"
-          min="0"
-          max="1"
-          step="0.05"
-          :disabled="settings.muted"
-        >
-      </label>
       <div class="field">
         <span class="label">Desktop notifications</span>
         <span

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { api } from '../api';
 import { errorToast, toast } from '../ui';
-import GameButton from './GameButton.vue';
+import AppButton from './AppButton.vue';
 
 // The profile: notes the user writes about themselves (memory/profile.md).
 // It is the one thing every character reads, so it lives apart from any
@@ -68,12 +68,12 @@ async function save() {
           v-if="dirty"
           class="hint"
         >Unsaved changes</span>
-        <GameButton
+        <AppButton
           variant="primary"
           :disabled="!dirty || busy"
         >
           {{ busy ? 'Saving…' : 'Save' }}
-        </GameButton>
+        </AppButton>
       </div>
     </form>
   </section>

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api } from '../api';
-import { blip, play } from '../audio';
 import { daily, fetchDue, markSeen, notify } from '../daily';
 import { fmtDay, fmtWhen } from '../labels';
 import { readNDJSON } from '../ndjson';
@@ -10,8 +9,8 @@ import { ask, errorToast, toast } from '../ui';
 import CharacterPortrait from './CharacterPortrait.vue';
 import CharacterSheet from './CharacterSheet.vue';
 import ChatMessage from './ChatMessage.vue';
-import GameButton from './GameButton.vue';
-import GameSelect from './GameSelect.vue';
+import AppButton from './AppButton.vue';
+import AppSelect from './AppSelect.vue';
 import AppIcon from './AppIcon.vue';
 import TodayPanel from './TodayPanel.vue';
 import type { Character, Conversation, LegacyChat, Message, ModelsInfo, PortraitState, StoredMessage } from '../types';
@@ -290,7 +289,6 @@ async function syncMessages() {
     if (m.role === 'assistant') lastText = m.content;
   }
   if (lastText) {
-    play('arrive');
     notify('Assistant', lastText, false);
     void panel.value?.refresh(); // a check-in may have recorded plans
   }
@@ -322,7 +320,6 @@ async function undoFromChat(toolCallId: number) {
       body: JSON.stringify({ toolCallId, conversationId: conversationId.value }),
     });
     toast('Undone: ' + res.undone);
-    play('back');
     void panel.value?.refresh();
     await syncMessages();
   } catch (err) {
@@ -389,14 +386,11 @@ async function send(again?: string) {
     if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
 
     for await (const e of readNDJSON(res)) {
-      if (e.type === 'text') {
-        reply.content += e.delta;
-        blip(c.value.ui.voice.blipFrequency);
-      } else if (e.type === 'tool') reply.tools!.push({ name: e.name, args: e.args, id: e.id });
+      if (e.type === 'text') reply.content += e.delta;
+      else if (e.type === 'tool') reply.tools!.push({ name: e.name, args: e.args, id: e.id });
       else if (e.type === 'done') lastId.value = Math.max(lastId.value, e.assistantMessageId ?? 0);
       else if (e.type === 'error') throw new Error(e.message);
     }
-    play('arrive');
   } catch (err) {
     const e = err as Error;
     if (e.name === 'AbortError') reply.stopped = true;
@@ -431,7 +425,7 @@ async function send(again?: string) {
           </h1>
           <p>{{ c.ui.tagline }}</p>
         </div>
-        <GameSelect
+        <AppSelect
           v-if="catalog && catalog.models.length > 1"
           v-model="model"
           searchable
@@ -440,28 +434,28 @@ async function send(again?: string) {
           title="Model for this chat"
           @change="saveModel"
         />
-        <GameButton
+        <AppButton
           v-if="isAssistant"
           :variant="panelOpen ? 'primary' : undefined"
           :aria-pressed="panelOpen"
           @click="panelOpen = !panelOpen"
         >
           <AppIcon name="calendar" /> Today
-        </GameButton>
-        <GameButton
+        </AppButton>
+        <AppButton
           v-else
           @click="newChat"
         >
           <AppIcon name="plus" /> <span class="hide-narrow">New chat</span>
-        </GameButton>
-        <GameButton
+        </AppButton>
+        <AppButton
           class="icon"
           :aria-label="`About ${c.name}`"
           :title="`About ${c.name}: memory, conversations, settings`"
           @click="sheet?.open()"
         >
           <AppIcon name="info" />
-        </GameButton>
+        </AppButton>
       </header>
 
       <div
@@ -469,9 +463,9 @@ async function send(again?: string) {
         class="banner"
       >
         <span>Viewing {{ fmtDay(pastView) }}. Past days are read-only.</span>
-        <GameButton @click="backToToday">
+        <AppButton @click="backToToday">
           Back to today
-        </GameButton>
+        </AppButton>
       </div>
       <div
         v-else-if="threadStarted"
@@ -557,7 +551,7 @@ async function send(again?: string) {
           @input="resize"
           @keydown.enter="onEnter"
         />
-        <GameButton
+        <AppButton
           v-if="busy"
           type="button"
           class="icon"
@@ -566,8 +560,8 @@ async function send(again?: string) {
           @click="stop"
         >
           <AppIcon name="stop" />
-        </GameButton>
-        <GameButton
+        </AppButton>
+        <AppButton
           v-else
           variant="primary"
           class="icon"
@@ -576,7 +570,7 @@ async function send(again?: string) {
           :disabled="!canSend || !input.trim()"
         >
           <AppIcon name="send" />
-        </GameButton>
+        </AppButton>
       </form>
     </main>
 

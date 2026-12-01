@@ -1,6 +1,5 @@
 import { reactive } from 'vue';
 import { api } from './api';
-import { play } from './audio';
 import { toast } from './ui';
 import type { DueResult, StoredMessage } from './types';
 
@@ -34,7 +33,6 @@ export function startDaily(open: () => void) {
 export async function fetchDue(): Promise<DueResult> {
   const due = await api<DueResult>('/api/assistant/due');
   daily.due = due;
-  if (due.reminders.length) play('arrive');
   for (const r of due.reminders) {
     const clock = new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const when = r.missed ? `missed at ${clock}` : `at ${clock}`;
@@ -79,10 +77,9 @@ async function countUnread(conv: string) {
   const fresh = res.messages.filter((m) => m.role === 'assistant' && m.content);
   daily.unread = fresh.length;
   const last = fresh.at(-1);
-  if (notified < 0) notified = newest; // page load: the badge shows old unread, no sound
+  if (notified < 0) notified = newest; // page load: the badge shows old unread, no alert
   if (last && last.id > notified) {
     notified = last.id;
-    play('arrive');
     notify('Assistant', last.content, false);
     toast('Assistant: ' + clip(last.content), 'info', { label: 'Open', run: openAssistant });
   }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -20,7 +19,7 @@ import (
 
 // charDraft is the editable part of a new character: what the generator
 // writes and the user may change before saving. The server owns the rest
-// (id, provider, context, portrait, the memory instructions).
+// (id, provider, context, the memory instructions).
 type charDraft struct {
 	Name        string     `json:"name"`
 	Tagline     string     `json:"tagline"`
@@ -29,7 +28,6 @@ type charDraft struct {
 	AccentColor string     `json:"accentColor"`
 	Persona     string     `json:"persona"`
 	Stats       []charStat `json:"stats"` // personality only; Discretion is added from the field
-	Voice       charVoice  `json:"voice"`
 	Avatar      charAvatar `json:"avatar,omitempty"`
 	Discretion  int        `json:"discretion"`
 	Tools       []string   `json:"tools"`
@@ -39,12 +37,6 @@ type charDraft struct {
 type charStat struct {
 	Label string `json:"label"`
 	Value int    `json:"value"`
-}
-
-type charVoice struct {
-	Pitch         float64 `json:"pitch"`
-	Rate          float64 `json:"rate"`
-	BlipFrequency float64 `json:"blipFrequency"`
 }
 
 // charAvatar is the drawn avatar: one DiceBear Notionists pick per part
@@ -86,7 +78,7 @@ var (
 
 const draftSystem = "You design characters for a chat app. Each character is an AI the user talks to one on one or in group rooms. You write vivid, specific characters, never generic assistants unless asked."
 
-const draftSchema = `{"name":"Pip","tagline":"one short line, under 60 characters","description":"one or two sentences for the character card","selectLine":"what the character says when picked, in its own voice","accentColor":"#rrggbb","persona":"the system prompt, written to the character: You are ...","stats":[{"label":"Wit","value":7}],"voice":{"pitch":1.0,"rate":1.0,"blipFrequency":400},"discretion":5}`
+const draftSchema = `{"name":"Pip","tagline":"one short line, under 60 characters","description":"one or two sentences for the character card","selectLine":"what the character says when picked, in its own voice","accentColor":"#rrggbb","persona":"the system prompt, written to the character: You are ...","stats":[{"label":"Wit","value":7}],"discretion":5}`
 
 type draftRequest struct {
 	Description string   `json:"description"`
@@ -128,8 +120,7 @@ func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 		"Its tools: %s. The persona may say when to use them, but leave out instructions about remember, recall and forget: the app adds those.\n"+
 		"Persona: 3-8 sentences in second person, covering who it is, how it speaks, how it helps, and how long its replies are.\n"+
 		"Stats: 3 or 4 personality traits scored 0-10; do not include Discretion.\n"+
-		"Discretion (0-10): how much it would repeat what the user told it privately in front of others.\n"+
-		"Voice: pitch 0.5-2, rate 0.5-1.5, blipFrequency 100-900 (a high, light voice has higher numbers).",
+		"Discretion (0-10): how much it would repeat what the user told it privately in front of others.",
 		desc, tools)
 	raw, _, err := runner.CallStructured(r.Context(), runner.StructuredSpec{
 		Model: model, ModelID: modelID, System: draftSystem, Prompt: prompt, Schema: draftSchema, Session: "character-draft",
@@ -200,7 +191,6 @@ func (s *Server) handleCharacterDraft(w http.ResponseWriter, r *http.Request) {
 		SelectLine  string     `json:"selectLine"`
 		AccentColor string     `json:"accentColor"`
 		Stats       []charStat `json:"stats"`
-		Voice       charVoice  `json:"voice"`
 		Avatar      charAvatar `json:"avatar"`
 	}
 	if err := json.Unmarshal(c.UI, &ui); err != nil {
@@ -210,7 +200,7 @@ func (s *Server) handleCharacterDraft(w http.ResponseWriter, r *http.Request) {
 	d := charDraft{
 		Name: c.Name, Tagline: ui.Tagline, Description: ui.Description, SelectLine: ui.SelectLine,
 		AccentColor: ui.AccentColor, Persona: strings.TrimSuffix(c.Persona, memoryInstructions(c.Tools)),
-		Stats: ui.Stats, Voice: ui.Voice, Avatar: ui.Avatar, Discretion: character.DiscretionOf(c),
+		Stats: ui.Stats, Avatar: ui.Avatar, Discretion: character.DiscretionOf(c),
 		Tools: c.Tools, Model: character.Choice(c.Provider, c.Model),
 	}
 	d.normalize()
@@ -330,8 +320,8 @@ func (s *Server) buildCharacter(ctx context.Context, d charDraft) (character.Cha
 
 	ui, err := json.Marshal(map[string]any{
 		"tagline": d.Tagline, "description": d.Description, "selectLine": d.SelectLine, "accentColor": d.AccentColor,
-		"stats": append(d.Stats, charStat{Label: "Discretion", Value: d.Discretion}),
-		"voice": d.Voice, "avatar": d.Avatar,
+		"stats":  append(d.Stats, charStat{Label: "Discretion", Value: d.Discretion}),
+		"avatar": d.Avatar,
 	})
 	if err != nil {
 		return character.Character{}, err
@@ -417,9 +407,6 @@ func (d *charDraft) normalize() {
 		stats = append(stats, charStat{Label: label, Value: min(max(st.Value, 0), 10)})
 	}
 	d.Stats = stats
-	d.Voice.Pitch = clampOr(d.Voice.Pitch, 0.5, 2, 1)
-	d.Voice.Rate = clampOr(d.Voice.Rate, 0.5, 1.5, 1)
-	d.Voice.BlipFrequency = clampOr(d.Voice.BlipFrequency, 100, 900, 400)
 	d.Avatar = d.Avatar.normalize()
 	if d.Tools == nil {
 		d.Tools = []string{}
@@ -431,12 +418,4 @@ func clipRunes(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
-}
-
-// clampOr clamps v to [lo, hi]; zero or NaN (left out) becomes def.
-func clampOr(v, lo, hi, def float64) float64 {
-	if v == 0 || math.IsNaN(v) {
-		return def
-	}
-	return min(max(v, lo), hi)
 }

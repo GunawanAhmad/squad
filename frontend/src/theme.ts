@@ -2,10 +2,10 @@ import { nextTick, ref, watchEffect } from 'vue';
 
 export type Theme = 'dark' | 'light';
 
-// Saved choice wins; otherwise follow the OS on first visit.
+// Saved choice wins; otherwise follow the OS on first visit, light when it has no preference.
 const saved = localStorage.getItem('theme');
 export const theme = ref<Theme>(
-  saved === 'light' || saved === 'dark' ? saved : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
+  saved === 'light' || saved === 'dark' ? saved : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
 );
 
 watchEffect(() => {

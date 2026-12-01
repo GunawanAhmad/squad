@@ -42,7 +42,7 @@ func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character
 func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	s, _ := characterServer(t, llm.FakeStep{Text: "```json\n" + `{"name":" Mara ","tagline":"Sails.","persona":"You are Mara.",
 		"accentColor":"red","stats":[{"label":"Grit","value":14},{"label":"Discretion","value":2}],
-		"voice":{"pitch":9},"discretion":12,
+		"discretion":12,
 		"avatar":{"hair":"variant12","eyes":"red\"/><x>","tail":"long"}}` + "\n```"})
 	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"an old sea captain","tools":["web_search","recall"]}`)
 	if w.Code != http.StatusOK {
@@ -52,7 +52,7 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Name != "Mara" || d.AccentColor != defaultAccent || d.Discretion != 10 || d.Voice.Pitch != 2 || d.Voice.Rate != 1 {
+	if d.Name != "Mara" || d.AccentColor != defaultAccent || d.Discretion != 10 {
 		t.Fatalf("draft not normalized: %+v", d)
 	}
 	if len(d.Stats) != 1 || d.Stats[0] != (charStat{"Grit", 10}) {

@@ -308,15 +308,13 @@ Add a file to `agents/builtin/` (always in the squad) or
   "context": "memory",           // or "none"
   "discretion": 5,                // 0-10: how much it shares about you in rooms
   "ui": { "tagline": "…", "description": "…", "accentColor": "#e8734a",
-          "selectLine": "…", "stats": [...], "voice": {...},
-          "portrait": { "idle": "/characters/chef/portrait.png", ... } }
+          "selectLine": "…", "stats": [...],
+          "avatar": { "hair": "variant12", ... } } // optional Notionists face; derived from the id when left out
 }
 ```
 
-Put the portrait images in `frontend/public/characters/<id>/`. That folder is
-gitignored, so the images stay on your machine. A running `make dev` picks up
-the new file when anything in `agents/` changes; reload the browser for a new
-portrait. Leave out `daily`: only the Assistant keeps the day.
+A running `make dev` picks up the new file when anything in `agents/` changes.
+Leave out `daily`: only the Assistant keeps the day.
 Don't rename an `id` later: its chats and facts stay under the old one.
 
 ## Code map

@@ -27,17 +27,7 @@
         "label": "Discretion",
         "value": 8
       }
-    ],
-    "voice": {
-      "pitch": 0.6,
-      "rate": 0.9,
-      "blipFrequency": 170
-    },
-    "portrait": {
-      "idle": "/characters/socrates/portrait.png",
-      "thinking": "/characters/socrates/portrait.png",
-      "talking": "/characters/socrates/portrait.png"
-    }
+    ]
   },
   "model": "deepseek-v4.1-flash",
   "tools": [

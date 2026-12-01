@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { play } from '../audio';
 import { api } from '../api';
 import { fmtDay, nameOf } from '../labels';
 import { ask, errorToast, toast } from '../ui';
 import CharacterPortrait from './CharacterPortrait.vue';
-import GameButton from './GameButton.vue';
-import GameSelect from './GameSelect.vue';
+import AppButton from './AppButton.vue';
+import AppSelect from './AppSelect.vue';
 import AppIcon from './AppIcon.vue';
 import type { Character, Fact, MemoryHit } from '../types';
 
@@ -74,7 +73,6 @@ async function changeCharacter() {
   searchFacts.value = [];
   searched.value = false;
   loaded.value = false;
-  play('lock');
   emit('pick', character.value);
   await loadFacts();
 }
@@ -105,7 +103,6 @@ async function saveEdit(f: Fact) {
 async function patchFact(f: Fact, body: Record<string, unknown>) {
   try {
     await api(scoped(`/api/memory/facts/${f.id}`), { method: 'PATCH', body: JSON.stringify(body) });
-    play('lock');
   } catch (err) {
     errorToast(err);
   }
@@ -225,7 +222,7 @@ function provenance(f: Fact) {
       </div>
       <label class="field inline">
         <span class="label">Character</span>
-        <GameSelect
+        <AppSelect
           v-model="character"
           :options="options"
           @change="changeCharacter"
@@ -239,7 +236,7 @@ function provenance(f: Fact) {
           Facts
         </h2>
         <div class="filters">
-          <GameSelect
+          <AppSelect
             v-model="status"
             aria-label="Which facts"
             :options="[
@@ -251,7 +248,7 @@ function provenance(f: Fact) {
             ]"
             @change="loadFacts"
           />
-          <GameSelect
+          <AppSelect
             v-model="category"
             aria-label="Category"
             :options="categories.map((c) => ({ value: c, label: c || 'All categories' }))"
@@ -400,12 +397,12 @@ function provenance(f: Fact) {
             aria-label="Search chats"
             :placeholder="`Words from your chats with ${who}…`"
           >
-          <GameButton
+          <AppButton
             variant="primary"
             :disabled="busy || !searchQuery.trim()"
           >
             Search
-          </GameButton>
+          </AppButton>
         </form>
         <p
           v-if="searched && !searchHits.length && !searchFacts.length"
@@ -452,13 +449,13 @@ function provenance(f: Fact) {
             type="date"
             aria-label="Day to forget"
           >
-          <GameButton
+          <AppButton
             variant="danger"
             :disabled="!forgetDay"
             @click="forgetWholeDay"
           >
             Forget that day
-          </GameButton>
+          </AppButton>
         </div>
       </section>
     </div>

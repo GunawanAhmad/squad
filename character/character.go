@@ -16,7 +16,7 @@ import (
 type Character struct {
 	ID       string          `json:"id"`
 	Name     string          `json:"name"`
-	UI       json.RawMessage `json:"ui"` // look, stats and voice; passed to the frontend as-is
+	UI       json.RawMessage `json:"ui"` // look and stats; passed to the frontend as-is
 	Persona  string          `json:"persona"`
 	Provider string          `json:"provider"`
 	Model    string          `json:"model"`

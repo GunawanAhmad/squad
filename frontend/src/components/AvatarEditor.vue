@@ -2,7 +2,7 @@
 import { computed, ref, useId } from 'vue';
 import { PARTS, avatarURL, randomAvatar, type Avatar, type Part } from '../avatar';
 import AppIcon from './AppIcon.vue';
-import GameButton from './GameButton.vue';
+import AppButton from './AppButton.vue';
 import TabBar from './TabBar.vue';
 
 // The drawn avatar, picked from pictures of the character itself.
@@ -69,17 +69,17 @@ function undo() {
         label="Avatar parts"
       />
       <span class="avatar-actions">
-        <GameButton
+        <AppButton
           v-if="prev"
           type="button"
           variant="ghost"
           @click="undo"
-        ><AppIcon name="undo" /> Undo</GameButton>
-        <GameButton
+        ><AppIcon name="undo" /> Undo</AppButton>
+        <AppButton
           type="button"
           title="New random look; locked parts stay"
           @click="randomize"
-        ><AppIcon name="dice" /> Randomize</GameButton>
+        ><AppIcon name="dice" /> Randomize</AppButton>
       </span>
     </div>
 

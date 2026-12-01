@@ -5,7 +5,7 @@ import { discretionBand } from '../labels';
 import { ask, errorToast, toast } from '../ui';
 import AppDialog from './AppDialog.vue';
 import CharacterPortrait from './CharacterPortrait.vue';
-import GameButton from './GameButton.vue';
+import AppButton from './AppButton.vue';
 import AppIcon from './AppIcon.vue';
 import type { Character, Room } from '../types';
 
@@ -75,9 +75,9 @@ async function remove() {
           maxlength="60"
         >
       </label>
-      <GameButton :disabled="!name.trim() || name.trim() === room.name">
+      <AppButton :disabled="!name.trim() || name.trim() === room.name">
         Rename
-      </GameButton>
+      </AppButton>
     </form>
 
     <section class="stack">
@@ -148,13 +148,13 @@ async function remove() {
 
     <section class="sheet-foot">
       <div class="dialog-actions">
-        <GameButton
+        <AppButton
           type="button"
           variant="danger"
           @click="remove"
         >
           <AppIcon name="trash" /> Delete room
-        </GameButton>
+        </AppButton>
       </div>
     </section>
   </AppDialog>

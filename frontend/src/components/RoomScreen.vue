@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { api } from '../api';
-import { blip, play } from '../audio';
 import { readNDJSON } from '../ndjson';
 import { useStickyScroll } from '../scroll';
 import { ask, errorToast } from '../ui';
 import CharacterPortrait from './CharacterPortrait.vue';
 import ChatMessage from './ChatMessage.vue';
-import GameButton from './GameButton.vue';
+import AppButton from './AppButton.vue';
 import AppIcon from './AppIcon.vue';
 import RoomSheet from './RoomSheet.vue';
 import type { Character, Message, PortraitState, Room, StoredMessage } from '../types';
@@ -194,15 +193,12 @@ async function send(again?: string) {
           reply = list.at(-1)!;
         }
         reply.content += e.delta;
-        const c = charFor(reply.speaker);
-        if (c) blip(c.ui.voice.blipFrequency);
       } else if (e.type === 'tool' && reply) {
         reply.tools!.push({ name: e.name, args: e.args, id: e.id });
       } else if (e.type === 'error') {
         throw new Error(e.message);
       }
     }
-    play('arrive');
   } catch (err) {
     const e = err as Error;
     if (e.name === 'AbortError') {
@@ -263,17 +259,17 @@ async function newSession() {
           </h1>
           <p>{{ members.map((m) => m.name).join(' · ') }}</p>
         </div>
-        <GameButton @click="newSession">
+        <AppButton @click="newSession">
           <AppIcon name="plus" /> <span class="hide-narrow">New session</span>
-        </GameButton>
-        <GameButton
+        </AppButton>
+        <AppButton
           class="icon"
           :aria-label="`About ${room.name}: members, sessions, settings`"
           title="Members, sessions, settings"
           @click="sheet?.open()"
         >
           <AppIcon name="info" />
-        </GameButton>
+        </AppButton>
       </header>
 
       <div
@@ -281,9 +277,9 @@ async function newSession() {
         class="banner"
       >
         <span>Session {{ viewing + 1 }} of {{ room.session + 1 }}. Past sessions are read-only.</span>
-        <GameButton @click="view(null)">
+        <AppButton @click="view(null)">
           Back to the current session
-        </GameButton>
+        </AppButton>
       </div>
 
       <div
@@ -375,7 +371,7 @@ async function newSession() {
           @keydown="onKeydown"
           @blur="mention = null"
         />
-        <GameButton
+        <AppButton
           v-if="busy"
           type="button"
           class="icon"
@@ -384,8 +380,8 @@ async function newSession() {
           @click="controller?.abort()"
         >
           <AppIcon name="stop" />
-        </GameButton>
-        <GameButton
+        </AppButton>
+        <AppButton
           v-else
           variant="primary"
           class="icon"
@@ -394,7 +390,7 @@ async function newSession() {
           :disabled="!canSend || !input.trim()"
         >
           <AppIcon name="send" />
-        </GameButton>
+        </AppButton>
       </form>
     </main>
 

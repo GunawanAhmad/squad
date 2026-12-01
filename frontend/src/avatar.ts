@@ -47,11 +47,11 @@ export function normalizeAvatar(raw: unknown, fallback: Avatar): Avatar {
     [k, PARTS[k].includes(r[k] as string) ? r[k] : fallback[k]])) as Avatar;
 }
 
-// The tile behind the line drawing: the accent, lifted so black lines stay legible.
+// The tile behind the line drawing: a pastel of the accent, so black lines stay legible.
 function tint(accent: string) {
   const m = /^#([0-9a-f]{6})$/i.exec(accent);
   if (!m) return 'e6e6ee';
-  return [0, 2, 4].map((i) => Math.round(parseInt(m[1]!.slice(i, i + 2), 16) * 0.6 + 255 * 0.4).toString(16).padStart(2, '0')).join('');
+  return [0, 2, 4].map((i) => Math.round(parseInt(m[1]!.slice(i, i + 2), 16) * 0.35 + 255 * 0.65).toString(16).padStart(2, '0')).join('');
 }
 
 export function avatarURL(a: Avatar, accent: string) {

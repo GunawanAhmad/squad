@@ -64,7 +64,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onPointer));
     v-if="!searchable"
     :value="model ?? ''"
     v-bind="$attrs"
-    class="game-select"
+    class="app-select"
     @change="onSelect"
   >
     <option

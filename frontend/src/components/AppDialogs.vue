@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue';
 import { asking, dismiss, toasts } from '../ui';
-import GameButton from './GameButton.vue';
+import AppButton from './AppButton.vue';
 import AppIcon from './AppIcon.vue';
 
 // Renders ui.ts: the confirm dialog and the toast stack.
@@ -40,19 +40,19 @@ function answer(ok: boolean) {
         {{ asking.body }}
       </p>
       <div class="dialog-actions">
-        <GameButton
+        <AppButton
           type="button"
           variant="ghost"
           @click="answer(false)"
         >
           Cancel
-        </GameButton>
-        <GameButton
+        </AppButton>
+        <AppButton
           :variant="asking.danger ? 'danger' : 'primary'"
           autofocus
         >
           {{ asking.confirm }}
-        </GameButton>
+        </AppButton>
       </div>
     </form>
   </dialog>

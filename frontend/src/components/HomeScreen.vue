@@ -17,9 +17,6 @@ function members(room: Room) {
 <template>
   <section class="page-screen home-screen">
     <div class="home-head">
-      <p class="wordmark">
-        SQUAD
-      </p>
       <h1>Who do you want to talk to?</h1>
     </div>
 

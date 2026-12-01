@@ -28,17 +28,7 @@
         "label": "Discretion",
         "value": 9
       }
-    ],
-    "voice": {
-      "pitch": 1.0,
-      "rate": 1.0,
-      "blipFrequency": 420
-    },
-    "portrait": {
-      "idle": "/characters/general/portrait.png",
-      "thinking": "/characters/general/portrait.png",
-      "talking": "/characters/general/portrait.png"
-    }
+    ]
   },
   "model": "claude-haiku-5-5",
   "context": "memory",

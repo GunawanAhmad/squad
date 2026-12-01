@@ -27,17 +27,7 @@
         "label": "Discretion",
         "value": 4
       }
-    ],
-    "voice": {
-      "pitch": 1.4,
-      "rate": 1.05,
-      "blipFrequency": 520
-    },
-    "portrait": {
-      "idle": "/characters/ria/portrait.png",
-      "thinking": "/characters/ria/portrait.png",
-      "talking": "/characters/ria/portrait.png"
-    }
+    ]
   },
   "provider": "claude",
   "model": "opus",

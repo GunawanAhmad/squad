@@ -5,8 +5,8 @@ import { discretionBand, fmtDay, fmtWhen } from '../labels';
 import { ask, errorToast, toast } from '../ui';
 import AppDialog from './AppDialog.vue';
 import CharacterPortrait from './CharacterPortrait.vue';
-import GameButton from './GameButton.vue';
-import GameSelect from './GameSelect.vue';
+import AppButton from './AppButton.vue';
+import AppSelect from './AppSelect.vue';
 import AppIcon from './AppIcon.vue';
 import NewCharacterForm from './NewCharacterForm.vue';
 import type { AssistantSettings, Character, Conversation } from '../types';
@@ -151,12 +151,12 @@ async function uninstall() {
       <dd>{{ c.discretion }}/10 · {{ discretionBand(c.discretion) }}</dd>
     </dl>
 
-    <GameButton
+    <AppButton
       type="button"
       @click="sheet?.close(); emit('memory', c.id)"
     >
       <AppIcon name="memory" /> What {{ c.name }} knows about you
-    </GameButton>
+    </AppButton>
 
     <section class="stack">
       <h3 class="section-title">
@@ -222,7 +222,7 @@ async function uninstall() {
           </label>
         </div>
         <label class="field"><span class="label">Time zone</span>
-          <GameSelect
+          <AppSelect
             v-if="zones.length"
             v-model="form.tz"
             :options="zones"
@@ -234,9 +234,9 @@ async function uninstall() {
           >
         </label>
         <div class="dialog-actions">
-          <GameButton variant="primary">
+          <AppButton variant="primary">
             Save check-ins
-          </GameButton>
+          </AppButton>
         </div>
       </form>
     </section>
@@ -244,32 +244,32 @@ async function uninstall() {
     <section class="stack sheet-foot">
       <template v-if="c.custom">
         <div class="dialog-actions">
-          <GameButton
+          <AppButton
             type="button"
             variant="danger"
             @click="remove"
           >
             <AppIcon name="trash" /> Delete
-          </GameButton>
-          <GameButton
+          </AppButton>
+          <AppButton
             type="button"
             @click="edit"
           >
             <AppIcon name="edit" /> Edit {{ c.name }}
-          </GameButton>
+          </AppButton>
         </div>
       </template>
       <div
         v-else-if="c.marketplace"
         class="dialog-actions"
       >
-        <GameButton
+        <AppButton
           type="button"
           variant="danger"
           @click="uninstall"
         >
           <AppIcon name="trash" /> Uninstall
-        </GameButton>
+        </AppButton>
       </div>
       <p
         v-else

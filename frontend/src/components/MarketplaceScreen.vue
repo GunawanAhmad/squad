@@ -4,7 +4,7 @@ import { api } from '../api';
 import { ask, errorToast, toast } from '../ui';
 import AppIcon from './AppIcon.vue';
 import CharacterPortrait from './CharacterPortrait.vue';
-import GameButton from './GameButton.vue';
+import AppButton from './AppButton.vue';
 import type { Character, MarketAgent } from '../types';
 
 // Agents that ship with the app but join only when installed (agents/marketplace).
@@ -102,23 +102,23 @@ async function uninstall(a: MarketAgent) {
           </div>
           <div class="market-foot">
             <template v-if="a.installed">
-              <GameButton
+              <AppButton
                 type="button"
                 variant="primary"
                 @click="emit('pick', a.id)"
               >
                 Open
-              </GameButton>
-              <GameButton
+              </AppButton>
+              <AppButton
                 type="button"
                 variant="ghost"
                 :disabled="busy === a.id"
                 @click="uninstall(a)"
               >
                 Uninstall
-              </GameButton>
+              </AppButton>
             </template>
-            <GameButton
+            <AppButton
               v-else
               type="button"
               variant="primary"
@@ -126,7 +126,7 @@ async function uninstall(a: MarketAgent) {
               @click="install(a)"
             >
               <AppIcon name="plus" /> {{ busy === a.id ? 'Installing…' : 'Install' }}
-            </GameButton>
+            </AppButton>
           </div>
         </article>
       </div>

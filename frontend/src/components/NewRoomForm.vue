@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import { api } from '../api';
 import { discretionBand } from '../labels';
-import GameButton from './GameButton.vue';
+import AppButton from './AppButton.vue';
 import type { Character, Room } from '../types';
 
 const props = defineProps<{ chars: Character[] }>();
@@ -97,12 +97,12 @@ async function create() {
         v-if="selected.length === 1"
         class="hint"
       >Pick one more</span>
-      <GameButton
+      <AppButton
         variant="primary"
         :disabled="creating || selected.length < 2"
       >
         {{ creating ? 'Creating…' : 'Create room' }}
-      </GameButton>
+      </AppButton>
     </div>
     <p
       v-if="error"

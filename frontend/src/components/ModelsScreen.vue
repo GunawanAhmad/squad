@@ -3,8 +3,8 @@ import { computed, onMounted, ref } from 'vue';
 import { api } from '../api';
 import { errorToast, toast } from '../ui';
 import AppIcon from './AppIcon.vue';
-import GameButton from './GameButton.vue';
-import GameSelect from './GameSelect.vue';
+import AppButton from './AppButton.vue';
+import AppSelect from './AppSelect.vue';
 import type { AssistantSettings, ModelsInfo } from '../types';
 
 // What each agent is signed into, and the one model every character falls
@@ -123,13 +123,13 @@ async function copy(text: string) {
         </h1>
         <p>What your agents are signed into. A character whose own model is missing runs on the default.</p>
       </div>
-      <GameButton
+      <AppButton
         type="button"
         :disabled="busy"
         @click="refresh"
       >
         <AppIcon name="retry" /> {{ busy ? 'Refreshing…' : 'Refresh' }}
-      </GameButton>
+      </AppButton>
     </header>
 
     <div class="page-body stack">
@@ -175,13 +175,13 @@ async function copy(text: string) {
                 class="cmd-row"
               >
                 <code class="cmd">{{ a.signIn }}</code>
-                <GameButton
+                <AppButton
                   type="button"
                   variant="ghost"
                   @click="copy(a.signIn)"
                 >
                   <AppIcon name="copy" /> Copy
-                </GameButton>
+                </AppButton>
               </div>
             </template>
           </div>
@@ -196,7 +196,7 @@ async function copy(text: string) {
         <section class="panel stack">
           <label class="field">
             <span class="label">Default model</span>
-            <GameSelect
+            <AppSelect
               v-if="modelOptions.length"
               v-model="settings.defaultModel"
               searchable
@@ -214,7 +214,7 @@ async function copy(text: string) {
           </label>
           <label class="field">
             <span class="label">Jobs model</span>
-            <GameSelect
+            <AppSelect
               v-model="settings.jobsModel"
               searchable
               :options="jobsOptions"

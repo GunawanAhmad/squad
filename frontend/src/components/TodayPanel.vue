@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from 'vue';
 import { api } from '../api';
-import { play } from '../audio';
 import { fmtDay } from '../labels';
 import { ask, errorToast } from '../ui';
 import AppIcon from './AppIcon.vue';
@@ -42,7 +41,6 @@ onMounted(refresh);
 async function patchPlan(t: Task, body: Record<string, unknown>) {
   try {
     await api(`/api/assistant/tasks/${t.id}`, { method: 'PATCH', body: JSON.stringify(body) });
-    play('lock');
   } catch (err) {
     errorToast(err); // e.g. undo refused because it changed since
   }
@@ -77,7 +75,6 @@ async function remove(kind: 'task' | 'activity' | 'reminder', row: Row, label: s
     } else {
       await api(`/api/assistant/${plurals[kind]}/${row.id}`, { method: 'DELETE' });
     }
-    play('back');
     await refresh();
     emit('changed');
   } catch (err) {

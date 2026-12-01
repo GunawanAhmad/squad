@@ -7,8 +7,8 @@ import { avatarFor, avatarURL, normalizeAvatar, randomAvatar } from '../avatar';
 import { ask } from '../ui';
 import AppIcon from './AppIcon.vue';
 import AvatarEditor from './AvatarEditor.vue';
-import GameButton from './GameButton.vue';
-import GameSelect from './GameSelect.vue';
+import AppButton from './AppButton.vue';
+import AppSelect from './AppSelect.vue';
 import TabBar from './TabBar.vue';
 import type { Character, CharacterDraft, ModelsInfo } from '../types';
 
@@ -174,12 +174,12 @@ async function discard() {
         <p class="hint">
           The Assistant drafts it. You review everything before it's saved.
         </p>
-        <GameButton
+        <AppButton
           variant="primary"
           :disabled="busy || !description.trim()"
         >
           {{ busy ? 'Drafting…' : 'Draft character' }}
-        </GameButton>
+        </AppButton>
       </div>
     </template>
 
@@ -251,13 +251,13 @@ async function discard() {
                   maxlength="1000"
                   aria-label="Description"
                 />
-                <GameButton
+                <AppButton
                   type="button"
                   :disabled="busy || !description.trim()"
                   @click="redraft"
                 >
                   <AppIcon name="retry" /> {{ busy ? 'Drafting…' : 'Redraft' }}
-                </GameButton>
+                </AppButton>
               </div>
             </details>
             <div class="row">
@@ -401,7 +401,7 @@ async function discard() {
             </label>
             <label class="field">
               <span class="label">Model <span class="muted">· leave as is unless you want a different one</span></span>
-              <GameSelect
+              <AppSelect
                 v-model="draft.model"
                 searchable
                 :options="modelOptions"
@@ -412,20 +412,20 @@ async function discard() {
       </div>
 
       <div class="dialog-actions">
-        <GameButton
+        <AppButton
           type="button"
           variant="ghost"
           :disabled="busy"
           @click="discard"
         >
           {{ editId ? 'Cancel' : 'Discard draft' }}
-        </GameButton>
-        <GameButton
+        </AppButton>
+        <AppButton
           variant="primary"
           :disabled="busy"
         >
           {{ busy ? 'Saving…' : editId ? 'Save changes' : 'Save character' }}
-        </GameButton>
+        </AppButton>
       </div>
     </template>
 
