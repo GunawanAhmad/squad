@@ -40,7 +40,9 @@ marketplace keeps it installed.
 
 Background work does not depend on the Assistant: the share gate, the day
 close (facts for every character), the rolling summary and character drafts
-run on `claude-haiku-5-5` via OpenCode, or on the `jobs_model` setting if set.
+run over ACP too, on the jobs model: the `jobs_model` setting when it is set
+and available, else the default model. With nothing detected they fail with a
+message that says to sign an agent in on the Models screen.
 
 ## How it works
 
@@ -75,15 +77,21 @@ and web tools are switched off, so every web read still goes through the app's
 guarded `fetch_url`, and the D3 rule (no memory writes in a turn that read the
 web) still holds.
 
-Background work is the exception. The share gate, the day close, the rolling
-summary and character drafts are single structured calls on `llm.OpenCode`
-(no tools, no session), so they do not pay for an agent turn.
+Background work runs over ACP too. The share gate, the day close, the rolling
+summary and character drafts open a session with no tools, on the jobs model:
+the `jobs_model` setting when it is set and available, else the default model.
+The share gate always uses it and fails closed (nothing private is shared) when
+no model is available.
 
-A character with a `models` list gets a model picker in the chat screen; a
-Claude character may pick `opus`, `sonnet` or `haiku`, and an OpenCode
-character a model the Go gateway serves (`deepseek-v4.1-flash`, `qwen3.8-max`,
-…). One conversation can switch between the two agents from one turn to the
-next, because every turn starts from the stored history.
+Models come from what the agents are signed into. On startup, and whenever you
+press Refresh on the **Models** screen, the app opens one throwaway session per
+agent and reads the models it offers; no prompt is sent, so detection costs no
+tokens. The chat header, the new-character form and the Models screen offer
+exactly that list, with the character's own model marked (default). If a
+character's own model is not available (signed out, or gone from the catalog),
+it runs on the default model and the header says so instead of failing. One
+conversation can switch between the two agents from one turn to the next,
+because every turn starts from the stored history.
 
 ### Tools
 
@@ -204,22 +212,37 @@ send a check-in twice. If no tab is open, nothing fires until one is.
 ## Run it
 
 Requirements: Go, Node 22 or later (for the Claude adapter), Docker with
-Compose, and an OpenCode API key. `opencode` (1.19.4 or later) must be on your
-`PATH`.
+Compose, and at least one agent. Install whichever you have an account for:
+Claude Code (the pinned adapter) or OpenCode (`opencode` 1.19.4 or later on
+your `PATH`). The app holds no provider key; each agent keeps its own sign-in
+under `agent-home/`.
 
 ```sh
-cp .env.example .env   # fill in OPENCODE_API_KEY
-make acp               # installs the pinned claude-agent-acp into agent-home/npm
-HOME=$PWD/agent-home/claude claude auth login   # once: Claude Code signs in to the app's own home
-make dev               # compose services + hot reload on 127.0.0.1:8080
+cp .env.example .env
+
+# Claude Code (optional)
+make acp                                       # pinned claude-agent-acp into agent-home/npm
+HOME=$PWD/agent-home/claude claude auth login   # once
+
+# OpenCode (optional): sign in to OpenCode Go, OpenRouter, or any provider it supports
+HOME=$PWD/agent-home/opencode opencode auth login   # once
+
+make dev   # compose services + hot reload on 127.0.0.1:8080
 ```
 
 `make acp` pins the adapter's version and installs it under `agent-home/`
-(gitignored); nothing downloads it at runtime. The sign-in writes only inside
-`agent-home/claude`, never into your own `~/.claude`. A missing or signed-out
-agent stops only its own characters: Socrates keeps working without Claude, and
-Ria's turns say what to run. The app only refuses to start without
-`OPENCODE_API_KEY`.
+(gitignored); nothing downloads it at runtime. The sign-ins write only inside
+`agent-home/`, never into your own `~/.claude` or `~/.config/opencode`. Then
+open the app, open **Models**, press Refresh, and pick a default model.
+
+A missing or signed-out agent stops only its own characters: Socrates keeps
+working without Claude, and Ria's turns say what to run. The app starts with no
+provider key at all.
+
+Already used OpenCode Go with an older version? Sign OpenCode in once with that
+key (choose OpenCode Go at the prompt). The app no longer reads
+`OPENCODE_API_KEY`; if it is still in `.env` at startup, the log prints the
+command to run.
 
 Open http://127.0.0.1:8080. The Go server proxies every non-`/api` request to
 Vite, so that URL is always the live UI: saved `.vue`/`.ts`/`.css` files
@@ -235,16 +258,16 @@ Vite; Postgres, SearXNG and Ollama stay up.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OPENCODE_API_KEY` | (required) | Key for the OpenCode gateway. |
 | `DATABASE_URL` | local Compose Postgres | Where conversations and memory live. |
 | `SEARXNG_URL` | `http://127.0.0.1:8888` | Search backend for `web_search`. |
-| `OPENCODE_BASE_URL` | OpenCode's endpoint | Point at another OpenAI-compatible gateway. |
 | `ADDR` | `127.0.0.1:8080` | Listen address. |
 | `TZ` | `Asia/Makassar` | Time zone for days and check-ins. |
 | `EMBEDDINGS_URL`, `EMBEDDINGS_MODEL` | unset, `bge-m3` | Turn on vector search. |
 
-Every Compose service binds to `127.0.0.1` only. Published Docker ports bypass
-the host firewall, so don't change them to `0.0.0.0`.
+Provider keys are not app settings: they live in each agent's own sign-in under
+`agent-home/`, and the agents get only `PATH` and `HOME` from the app. Every
+Compose service binds to `127.0.0.1` only. Published Docker ports bypass the
+host firewall, so don't change them to `0.0.0.0`.
 
 ### Smoke test
 
@@ -279,8 +302,7 @@ Add a file to `agents/builtin/` (always in the squad) or
   "id": "chef",                  // stable: memory and chats are keyed by it (agents/builtin/chef.json)
   "name": "Chef",
   "persona": "You are …",        // the system prompt
-  "model": "deepseek-v4.1-flash",
-  "models": ["deepseek-v4.1-flash", "claude/sonnet"],  // optional picker; must include the default
+  "model": "deepseek-v4.1-flash", // its own model; a picker value such as "claude/sonnet" also works
   "provider": "",                // "" for OpenCode, "claude" for Claude Code, both over ACP
   "tools": ["web_search", "fetch_url", "remember", "forget", "recall"],
   "context": "memory",           // or "none"
@@ -309,11 +331,11 @@ Don't rename an `id` later: its chats and facts stay under the old one.
 | `backup/` | Daily `pg_dump` backup with pruning. |
 | `runner/` | What every agent shares: the turn loop, prompt building, pre-retrieval, the room share gate, the nightly day close (facts for every character), the embedding worker. |
 | `httpx/` | JSON-over-HTTP helpers shared by `server/` and `daily/`. |
-| `llm/` | Model adapters: ACP agents (`llm/acp`, with the MCP tool server and the generated agent homes), OpenCode for background work, embeddings, and a fake model for tests. |
+| `llm/` | Model adapters: ACP agents (`llm/acp`, with the MCP tool server, the detected-model catalog and the generated agent homes), embeddings, and a fake model for tests. |
 | `tools/` | The tool registry and the tools every agent may use: web and its own memory, plus the undo log. A capability adds its own (`daily.Register`). |
 | `store/` | Postgres access and numbered migrations (`store/migrations/`). |
 | `eval/` | Model evals for tool use, memory, grounding and the room share gate. These spend real API credit. |
-| `frontend/` | Vue app: a sidebar of characters and rooms, chat and room screens with profile sheets, Memory, and About me. It builds into `web/`, which the binary embeds. |
+| `frontend/` | Vue app: a sidebar of characters and rooms, chat and room screens with profile sheets, Memory, Models, and About me. It builds into `web/`, which the binary embeds. |
 
 ## Tests and evals
 
@@ -323,10 +345,14 @@ schema in the Compose Postgres; when Postgres isn't reachable they skip with a
 message instead of failing. Don't run `go test ./...`: `frontend/node_modules`
 contains stray Go packages, so the Makefile filters them out.
 
-`make eval models=… runs=…` scores real models on tool use, memory recall,
-grounding and the share gate (`sets=gate`),
-and spends API credit. `go run ./eval -dry-run -models=…` prints the call
-estimate first.
+`make eval models=claude/haiku runs=3` scores the signed-in agents on tool use,
+memory recall, grounding and the share gate (`sets=gate`), and spends API
+credit. `-models` and `-judge` take the same picker ids as the app
+(`claude/haiku`, `opencode-go/deepseek-v4.1-flash`, `openrouter/…`), and every
+call runs over ACP through the app's own adapters and agent homes. The first
+ACP run is the new baseline: earlier scores measured the bare OpenCode API and
+are not comparable. `go run ./eval -dry-run -models=…` prints the call estimate
+first and starts no agent.
 
 ## Backups
 

@@ -33,7 +33,7 @@ test: web lint
 	go test $(GO_PKGS) # not ./...: frontend/node_modules contains stray Go packages
 
 # Model evals (docs/assistant-roadmap.md §7). Spends real API credit:
-#   make eval models=deepseek-v4.1-flash,claude-haiku-5-5 runs=3
+#   make eval models=opencode-go/deepseek-v4.1-flash,claude/haiku runs=3
 # `go run ./eval -dry-run -models=...` prints the call estimate first.
 eval:
 	go run ./eval $(if $(models),-models=$(models),) $(if $(judge),-judge=$(judge),) $(if $(runs),-runs=$(runs),) $(if $(sets),-sets=$(sets),)
@@ -50,4 +50,4 @@ down:
 
 .env:
 	cp .env.example .env
-	@echo "Created .env. Add your OPENCODE_API_KEY, then run make dev again." && false
+	@echo "Created .env. Set DATABASE_URL if needed, then run make dev again." && false

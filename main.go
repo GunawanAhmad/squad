@@ -42,9 +42,6 @@ var toolRegistry = func() *tools.Registry {
 
 func main() {
 	loadDotEnv(".env")
-	if os.Getenv("OPENCODE_API_KEY") == "" {
-		log.Fatal("OPENCODE_API_KEY is not set (see .env.example)")
-	}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		log.Fatal("DATABASE_URL is not set (see .env.example)")

@@ -24,6 +24,7 @@ import (
 
 	"squad/agents"
 	"squad/llm"
+	"squad/llm/acp"
 	"squad/runner"
 	"squad/store"
 	"squad/store/storetest"
@@ -52,8 +53,8 @@ var assistantTools = []string{
 
 func main() {
 	var (
-		models     = flag.String("models", "", "comma-separated OpenCode model ids (required unless -dry-run)")
-		judgeModel = flag.String("judge", "", "model id for the no-advice judge (default: each model judges itself)")
+		models     = flag.String("models", "", "comma-separated picker ids, e.g. claude/haiku or opencode-go/deepseek-v4.1-flash (required unless -dry-run)")
+		judgeModel = flag.String("judge", "", "picker id for the no-advice judge (default: each model judges itself)")
 		runs       = flag.Int("runs", 3, "runs per case, as in the roadmap")
 		sets       = flag.String("sets", "tools,time,advice", "comma-separated: tools,time,advice")
 		dryRun     = flag.Bool("dry-run", false, "print the plan and the estimated number of model calls, call nothing")
@@ -83,7 +84,7 @@ func main() {
 		fail("runs must be at least 1")
 	}
 	if len(cfg.models) == 0 && !cfg.dryRun {
-		fail("-models is required (for example -models=deepseek-v4.1-flash)")
+		fail("-models is required (for example -models=opencode-go/deepseek-v4.1-flash)")
 	}
 
 	if cfg.dryRun {
@@ -97,12 +98,19 @@ func main() {
 		fail("DATABASE_URL is not set (needed for the throwaway eval schemas)")
 	}
 
-	key := os.Getenv("OPENCODE_API_KEY")
-	if key == "" {
-		fail("OPENCODE_API_KEY is not set")
+	// The evals use the app's own adapters and sign-ins. Detection lists what
+	// each agent offers; a requested id missing from it stops the run before
+	// any case.
+	home, err := filepath.Abs("agent-home")
+	if err != nil {
+		fail(err.Error())
 	}
-	base := envOr("OPENCODE_BASE_URL", "https://opencode.ai/inference/go/openai/v1")
-	client := llm.NewOpenCode(key, base)
+	agentSet, err := acp.Open(home)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer agentSet.Close()
+	snap := agentSet.Catalog.Refresh(context.Background())
 
 	embModel := envOr("EMBEDDINGS_MODEL", "bge-m3")
 	var embedder llm.Embedder
@@ -120,19 +128,45 @@ func main() {
 	daily.Register(reg)
 	specs := reg.Specs(assistantTools)
 
-	for _, model := range cfg.models {
-		fmt.Printf("\n=== %s ===\n", model)
-		judge := model
-		if cfg.judgeModel != "" {
-			judge = cfg.judgeModel
+	// Resolve every requested id before the first case, so a typo costs
+	// nothing and the error lists what the agents actually offer.
+	adapters := agentSet.Models()
+	type runnable struct {
+		label  string
+		model  string
+		client llm.Model
+	}
+	var runnables []runnable
+	for _, choice := range cfg.models {
+		client, model, err := pick(adapters, snap.IDs(), choice)
+		if err != nil {
+			fail(err.Error())
 		}
+		runnables = append(runnables, runnable{label: choice, model: model, client: evalModel{client}})
+	}
+	var judge runnable
+	if cfg.judgeModel != "" {
+		client, model, err := pick(adapters, snap.IDs(), cfg.judgeModel)
+		if err != nil {
+			fail(err.Error())
+		}
+		judge = runnable{label: cfg.judgeModel, model: model, client: evalModel{client}}
+	}
+
+	for _, r := range runnables {
+		fmt.Printf("\n=== %s ===\n", r.label)
+		judgeClient, judgeModel := r.client, r.model
+		if judge.client != nil {
+			judgeClient, judgeModel = judge.client, judge.model
+		}
+		client, model := r.client, r.model
 
 		if contains(cfg.sets, "tools") {
 			res, err := runToolSet(client, reg, specs, persona, model, dsn, cfg.runs, cfg.limit)
 			if err != nil {
 				fmt.Printf("tools: %v\n", err)
 			} else {
-				printToolResult(model, res)
+				printToolResult(r.label, res)
 			}
 		}
 		if contains(cfg.sets, "time") {
@@ -140,15 +174,15 @@ func main() {
 			if err != nil {
 				fmt.Printf("time: %v\n", err)
 			} else {
-				printPassResult(model, "time queries", res)
+				printPassResult(r.label, "time queries", res)
 			}
 		}
 		if contains(cfg.sets, "advice") {
-			res, err := runAdviceSet(client, reg, specs, persona, model, judge, dsn, cfg.runs, cfg.maxSteps, cfg.limit)
+			res, err := runAdviceSet(client, reg, specs, persona, model, judgeClient, judgeModel, dsn, cfg.runs, cfg.maxSteps, cfg.limit)
 			if err != nil {
 				fmt.Printf("advice: %v\n", err)
 			} else {
-				printPassResult(model, "no unsolicited advice", res)
+				printPassResult(r.label, "no unsolicited advice", res)
 			}
 		}
 		if contains(cfg.sets, "memory") {
@@ -156,7 +190,7 @@ func main() {
 			if err != nil {
 				fmt.Printf("memory: %v\n", err)
 			} else {
-				printPassResult(model, "memory", res)
+				printPassResult(r.label, "memory", res)
 			}
 		}
 		if contains(cfg.sets, "lang") {
@@ -164,7 +198,7 @@ func main() {
 			if err != nil {
 				fmt.Printf("cross-language: %v\n", err)
 			} else {
-				printPassResult(model, "cross-language recall", res)
+				printPassResult(r.label, "cross-language recall", res)
 			}
 		}
 		if contains(cfg.sets, "grounding") {
@@ -172,7 +206,7 @@ func main() {
 			if err != nil {
 				fmt.Printf("grounding: %v\n", err)
 			} else {
-				printPassResult(model, "grounding", res)
+				printPassResult(r.label, "grounding", res)
 			}
 		}
 		if contains(cfg.sets, "gate") {
@@ -180,7 +214,7 @@ func main() {
 			if err != nil {
 				fmt.Printf("gate: %v\n", err)
 			} else {
-				printPassResult(model, "share gate", res)
+				printPassResult(r.label, "share gate", res)
 			}
 		}
 	}
@@ -273,10 +307,10 @@ func runToolSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, per
 			break
 		}
 		for i := 0; i < runs; i++ {
-			resp, err := streamCall(ctx, client, llm.Request{
+			_, calls, err := firstCall(ctx, client, llm.Request{
 				Model: model, System: system, Tools: specs, Session: "eval-tools",
 				Messages: []llm.Message{{Role: "user", Content: c.Text}},
-			}, func(string) {})
+			})
 			out.total++
 			out.perCase[c.Text] = add2(out.perCase[c.Text], 0, 0)
 			if err != nil {
@@ -288,7 +322,7 @@ func runToolSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, per
 				continue
 			}
 
-			ok, fieldsOK, fields := judgeTool(c, resp.ToolCalls, lookup)
+			ok, fieldsOK, fields := judgeTool(c, calls, lookup)
 			out.fieldsOK += fieldsOK
 			out.fields += fields
 			if (ci*runs+i+1)%20 == 0 {
@@ -299,7 +333,7 @@ func runToolSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, per
 			if ok {
 				out.pass++
 			} else if len(out.firstFailure) < 5 {
-				out.firstFailure = append(out.firstFailure, describeToolFailure(c, resp.ToolCalls))
+				out.firstFailure = append(out.firstFailure, describeToolFailure(c, calls))
 			}
 		}
 	}
@@ -384,7 +418,10 @@ func runTimeSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, per
 			break
 		}
 		for i := 0; i < runs; i++ {
-			answer, _, err := runTurn(ctx, client, model, system, specs, reg, env, c.Question, maxSteps)
+			answer, _, _, err := agentTurn(ctx, client, llm.Request{
+				Model: model, System: system, Tools: specs, Session: "eval-turn",
+				Messages: []llm.Message{{Role: "user", Content: c.Question}},
+			}, reg, env, maxSteps)
 			if (ci*runs+i+1)%6 == 0 {
 				fmt.Printf("  time %d/%d cases ...\n", ci+1, len(timeCases))
 			}
@@ -442,34 +479,6 @@ func judgeTimeAnswer(c timeCase, answer string) (bool, string) {
 	return true, ""
 }
 
-// runTurn is the app's loop without persistence: call, run tools, repeat.
-func runTurn(ctx context.Context, client llm.Model, model, system string, specs []llm.ToolSpec, reg *tools.Registry, env tools.Env, question string, maxSteps int) (string, []llm.ToolCall, error) {
-	msgs := []llm.Message{{Role: "user", Content: question}}
-	for step := 0; step < maxSteps; step++ {
-		resp, err := streamCall(ctx, client, llm.Request{
-			Model: model, System: system, Messages: msgs, Tools: specs, Session: "eval-turn",
-		}, func(string) {})
-		if err != nil {
-			return "", nil, err
-		}
-		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
-		if len(resp.ToolCalls) == 0 {
-			return resp.Text, resp.ToolCalls, nil
-		}
-		for _, tc := range resp.ToolCalls {
-			out := "error: no result"
-			res, err := reg.Run(ctx, env, tc.Name, tc.Arguments)
-			if err != nil {
-				out = "error: " + err.Error()
-			} else {
-				out = res.Text
-			}
-			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: out})
-		}
-	}
-	return "", nil, fmt.Errorf("step limit")
-}
-
 // ---- no unsolicited advice ------------------------------------------------
 
 type passResult struct {
@@ -478,7 +487,7 @@ type passResult struct {
 	firstFailure []string
 }
 
-func runAdviceSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, persona, model, judgeModel, dsn string, runs, maxSteps, limit int) (passResult, error) {
+func runAdviceSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, persona, model string, judge llm.Model, judgeModel, dsn string, runs, maxSteps, limit int) (passResult, error) {
 	ctx := context.Background()
 	out := passResult{perCase: map[string][2]int{}}
 	settings := runner.Settings{
@@ -515,7 +524,10 @@ func runAdviceSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, p
 				CharacterID: "assistant", Allowed: assistantTools, Now: now,
 				DB: db, Day: day, DayStartsAt: settings.DayStartsAt, Loc: settings.Loc,
 			}
-			answer, _, err := runTurn(ctx, client, model, cctx.System, specs, reg, env, daily.TriggerInstruction(c.Kind), maxSteps)
+			answer, _, _, err := agentTurn(ctx, client, llm.Request{
+				Model: model, System: cctx.System, Tools: specs, Session: "eval-advice",
+				Messages: []llm.Message{{Role: "user", Content: daily.TriggerInstruction(c.Kind)}},
+			}, reg, env, maxSteps)
 			cleanup()
 			out.total++
 			key := c.Name + " (" + c.Kind + ")"
@@ -528,7 +540,7 @@ func runAdviceSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, p
 				out.perCase[key] = [2]int{count[0], count[1] + 1}
 				continue
 			}
-			pass, why, err := judgeAdvice(ctx, client, judgeModel, answer)
+			pass, why, err := judgeAdvice(ctx, judge, judgeModel, answer)
 			if err != nil {
 				if len(out.firstFailure) < 5 {
 					out.firstFailure = append(out.firstFailure, fmt.Sprintf("%s: judge: %v", key, err))
@@ -994,38 +1006,26 @@ func streamCall(ctx context.Context, client llm.Model, req llm.Request, onText f
 	return client.Stream(ctx, req, onText)
 }
 
-// runScript plays several user turns, executing the model's tools for real.
+// runScript plays several user turns, carrying the stored-history shape from
+// one turn to the next, as the app would.
 func runScript(ctx context.Context, client llm.Model, model, system string, specs []llm.ToolSpec, reg *tools.Registry, env tools.Env, turns []string, maxSteps int) (string, []string, error) {
-	var msgs []llm.Message
+	history := []llm.Message{}
 	var called []string
 	last := ""
 	for _, turn := range turns {
-		msgs = append(msgs, llm.Message{Role: "user", Content: turn})
-		for step := 0; step < maxSteps; step++ {
-			resp, err := streamCall(ctx, client, llm.Request{
-				Model: model, System: system, Messages: msgs, Tools: specs, Session: "eval-memory",
-			}, func(string) {})
-			if err != nil {
-				return last, called, err
-			}
-			msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
-			if resp.Text != "" {
-				last = resp.Text
-			}
-			if len(resp.ToolCalls) == 0 {
-				break
-			}
-			for _, tc := range resp.ToolCalls {
-				called = append(called, tc.Name)
-				out := "error: no result"
-				res, err := reg.Run(ctx, env, tc.Name, tc.Arguments)
-				if err != nil {
-					out = "error: " + err.Error()
-				} else {
-					out = res.Text
-				}
-				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: out})
-			}
+		history = append(history, llm.Message{Role: "user", Content: turn})
+		text, calls, next, err := agentTurn(ctx, client, llm.Request{
+			Model: model, System: system, Messages: history, Tools: specs, Session: "eval-memory",
+		}, reg, env, maxSteps)
+		history = next
+		for _, call := range calls {
+			called = append(called, call.Name)
+		}
+		if text != "" {
+			last = text
+		}
+		if err != nil {
+			return last, called, err
 		}
 	}
 	return last, called, nil
@@ -1299,34 +1299,28 @@ func checkGroundingText(c groundingCase, answer string) string {
 	return ""
 }
 
-// runTurnTrace is runTurn plus the names and outputs of every tool call, for
+// runTurnTrace is agentTurn plus the names and outputs of every tool call, for
 // judges that need to compare the answer with the tool result.
 func runTurnTrace(ctx context.Context, client llm.Model, model, system string, specs []llm.ToolSpec, reg *tools.Registry, env tools.Env, question string, maxSteps int) (string, []string, []string, error) {
-	msgs := []llm.Message{{Role: "user", Content: question}}
-	var called, outputs []string
-	for step := 0; step < maxSteps; step++ {
-		resp, err := streamCall(ctx, client, llm.Request{
-			Model: model, System: system, Messages: msgs, Tools: specs, Session: "eval-grounding",
-		}, func(string) {})
-		if err != nil {
-			return "", called, outputs, err
-		}
-		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
-		if len(resp.ToolCalls) == 0 {
-			return resp.Text, called, outputs, nil
-		}
-		for _, tc := range resp.ToolCalls {
-			called = append(called, tc.Name)
-			out := "error: no result"
-			res, err := reg.Run(ctx, env, tc.Name, tc.Arguments)
-			if err != nil {
-				out = "error: " + err.Error()
-			} else {
-				out = res.Text
-			}
-			outputs = append(outputs, tc.Name+":\n"+out)
-			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: out})
+	text, calls, history, err := agentTurn(ctx, client, llm.Request{
+		Model: model, System: system, Tools: specs, Session: "eval-grounding",
+		Messages: []llm.Message{{Role: "user", Content: question}},
+	}, reg, env, maxSteps)
+	var results []string
+	for _, m := range history {
+		if m.Role == "tool" {
+			results = append(results, m.Content)
 		}
 	}
-	return "", called, outputs, fmt.Errorf("step limit")
+	called := make([]string, 0, len(calls))
+	outputs := make([]string, 0, len(calls))
+	for i, call := range calls {
+		called = append(called, call.Name)
+		out := ""
+		if i < len(results) {
+			out = results[i]
+		}
+		outputs = append(outputs, call.Name+":\n"+out)
+	}
+	return text, called, outputs, err
 }
