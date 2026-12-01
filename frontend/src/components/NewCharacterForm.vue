@@ -10,7 +10,7 @@ import AvatarEditor from './AvatarEditor.vue';
 import GameButton from './GameButton.vue';
 import GameSelect from './GameSelect.vue';
 import TabBar from './TabBar.vue';
-import type { Character, CharacterDraft } from '../types';
+import type { Character, CharacterDraft, ModelsInfo } from '../types';
 
 // Makes a character (describe → shape the draft → save) or, with editId,
 // edits one made in the app. Both end in the same tabbed form beside a preview.
@@ -57,8 +57,8 @@ const draft = ref<CharacterDraft | null>(null);
 const busy = ref(false);
 const error = ref('');
 
-// Every model some character already offers, as the server allows.
-const models = computed(() => [...new Set(props.chars.flatMap((c) => [c.model, ...(c.models ?? [])]))]);
+// Every detected model; the draft's model comes from the server's default.
+const modelOptions = ref<string[]>([]);
 const shownAccent = computed(() => (draft.value ? readable(draft.value.accentColor) : ''));
 const sameName = computed(() => {
   const n = draft.value?.name.trim().toLowerCase();
@@ -67,6 +67,9 @@ const sameName = computed(() => {
 const band = computed(() => BANDS.find((b) => (draft.value?.discretion ?? 0) <= b.max));
 
 onMounted(() => {
+  void api<ModelsInfo>('/api/models')
+    .then((m) => { modelOptions.value = m.models.map((x) => x.id); })
+    .catch(() => {});
   if (props.editId) {
     void run(async () => {
       const d = await api<CharacterDraft>(`/api/characters/${encodeURIComponent(props.editId!)}/draft`);
@@ -400,7 +403,8 @@ async function discard() {
               <span class="label">Model <span class="muted">· leave as is unless you want a different one</span></span>
               <GameSelect
                 v-model="draft.model"
-                :options="models"
+                searchable
+                :options="modelOptions"
               />
             </label>
           </div>

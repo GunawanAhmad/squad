@@ -14,7 +14,7 @@ import GameButton from './GameButton.vue';
 import GameSelect from './GameSelect.vue';
 import AppIcon from './AppIcon.vue';
 import TodayPanel from './TodayPanel.vue';
-import type { Character, Conversation, LegacyChat, Message, PortraitState, StoredMessage } from '../types';
+import type { Character, Conversation, LegacyChat, Message, ModelsInfo, PortraitState, StoredMessage } from '../types';
 
 const props = defineProps<{ character: Character; chars: Character[] }>();
 const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: [id: string] }>();
@@ -30,6 +30,7 @@ const ready = ref(false);
 const conversationId = ref('');
 const threadStarted = ref(''); // when the open 1:1 thread began, if it isn't the newest
 const model = ref(loadModel());
+const catalog = ref<ModelsInfo | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const logEl = ref<HTMLElement | null>(null);
 const sheet = ref<InstanceType<typeof CharacterSheet>>();
@@ -42,7 +43,16 @@ const day = ref('');
 const pastView = ref(''); // the past day being viewed, '' for today
 const panelOpen = ref(isAssistant && window.matchMedia('(min-width: 1200px)').matches);
 
-if (!c.value.models?.includes(model.value)) model.value = c.value.model; // config may have changed since saving
+// The picker lists every detected model; the character's own is labelled.
+const modelOptions = computed(() => (catalog.value?.models ?? []).map((m) => ({
+  value: m.id,
+  label: m.id === c.value.model ? `${m.name} (default)` : m.name,
+})));
+// The character's own model is gone: it chats on the default instead.
+const ownModelGone = computed(() => {
+  const ids = catalog.value?.models.map((m) => m.id) ?? [];
+  return ids.length > 0 && !ids.includes(c.value.model);
+});
 
 const { unseen, onScroll, toBottom } = useStickyScroll(logEl, messages);
 
@@ -77,6 +87,19 @@ onMounted(async () => {
     }
   } catch (err) {
     errorToast(err);
+  }
+  try {
+    catalog.value = await api<ModelsInfo>('/api/models');
+    const saved = localStorage.getItem(modelKey());
+    if (saved && !catalog.value.models.some((m) => m.id === saved)) {
+      // A saved picker value that left the catalog falls back to what a turn
+      // would use now, not to the character JSON's model.
+      model.value = c.value.effectiveModel;
+      saveModel();
+    }
+  } catch {
+    // Without the catalog the picker is hidden and the character's own model
+    // is what the server resolves.
   } finally {
     ready.value = true;
     void nextTick(() => { toBottom(); inputEl.value?.focus(); });
@@ -111,7 +134,10 @@ function loadModel(): string {
   if (saved) return saved;
   try {
     const old = JSON.parse(localStorage.getItem('chat:' + id) ?? 'null') as LegacyChat | null;
-    if (old?.model && props.character.models?.includes(old.model)) return old.model; // migrate the old picker value
+    if (old?.model) {
+      try { localStorage.setItem(modelKey(), old.model); } catch {}
+      return old.model; // migrate the old picker value
+    }
   } catch {}
   return props.character.model;
 }
@@ -356,7 +382,9 @@ async function send(again?: string) {
       method: 'POST',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: text, model: model.value }), // history lives on the server
+      // The character's own model is the default: no override for it, so a
+      // character whose model disappeared still runs on the default model.
+      body: JSON.stringify({ content: text, model: model.value === c.value.model ? '' : model.value }), // history lives on the server
     });
     if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
 
@@ -404,9 +432,10 @@ async function send(again?: string) {
           <p>{{ c.ui.tagline }}</p>
         </div>
         <GameSelect
-          v-if="c.models && c.models.length > 1"
+          v-if="catalog && catalog.models.length > 1"
           v-model="model"
-          :options="c.models"
+          searchable
+          :options="modelOptions"
           aria-label="Model"
           title="Model for this chat"
           @change="saveModel"
@@ -449,6 +478,12 @@ async function send(again?: string) {
         class="banner"
       >
         <span>An older chat, from {{ fmtWhen(threadStarted) }}. New messages continue it.</span>
+      </div>
+      <div
+        v-else-if="ownModelGone"
+        class="banner"
+      >
+        <span>Using {{ c.effectiveModel }} ({{ c.model }} isn't available)</span>
       </div>
 
       <div

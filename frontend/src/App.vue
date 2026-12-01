@@ -15,12 +15,13 @@ import HomeScreen from './components/HomeScreen.vue';
 import AppIcon from './components/AppIcon.vue';
 import MarketplaceScreen from './components/MarketplaceScreen.vue';
 import MemoryScreen from './components/MemoryScreen.vue';
+import ModelsScreen from './components/ModelsScreen.vue';
 import NewCharacterForm from './components/NewCharacterForm.vue';
 import NewRoomForm from './components/NewRoomForm.vue';
 import RoomScreen from './components/RoomScreen.vue';
 import type { Character, Room } from './types';
 
-type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace';
+type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models';
 const screen = ref<Screen>('home');
 const chars = ref<Character[]>([]);
 const rooms = ref<Room[]>([]);
@@ -285,6 +286,17 @@ const notifyLabel = computed(() => ({
         <button
           type="button"
           class="side-item"
+          title="Models: what your agents are signed into"
+          aria-label="Models"
+          :aria-current="screen === 'models' ? 'page' : undefined"
+          @click="go('models')"
+        >
+          <span class="side-icon"><AppIcon name="globe" /></span>
+          <span class="side-label">Models</span>
+        </button>
+        <button
+          type="button"
+          class="side-item"
           popovertarget="settings-pop"
           title="Sound and notifications"
           aria-label="Sound and notifications"
@@ -381,6 +393,7 @@ const notifyLabel = computed(() => ({
         @pick="memoryId = $event"
       />
       <AboutScreen v-else-if="screen === 'about'" />
+      <ModelsScreen v-else-if="screen === 'models'" />
       <MarketplaceScreen
         v-else-if="screen === 'marketplace'"
         @installed="installed"

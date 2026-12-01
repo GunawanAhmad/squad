@@ -146,7 +146,7 @@ async function uninstall() {
 
     <dl class="facts">
       <dt>Model</dt>
-      <dd>{{ c.model }}<span v-if="(c.models?.length ?? 0) > 1"> (pick another in the chat header)</span></dd>
+      <dd>{{ c.effectiveModel }}<span v-if="c.effectiveModel !== c.model"> (own model {{ c.model }} isn't available)</span></dd>
       <dt>Discretion in rooms</dt>
       <dd>{{ c.discretion }}/10 · {{ discretionBand(c.discretion) }}</dd>
     </dl>

@@ -4,7 +4,8 @@ export type PortraitState = 'idle' | 'thinking' | 'talking';
 // The speaker id for the user in rooms and fact provenance.
 export const USER_SPEAKER = 'me';
 export interface Character {
-  id: string; name: string; model: string; models: string[] | null;
+  id: string; name: string; model: string;
+  effectiveModel: string; // the model a turn would use now (model when it is available)
   discretion: number; // 0-10, how much the character shares about you in a room
   custom: boolean; // made in the app: editable and deletable (shipped agents are not)
   marketplace: boolean; // installed from the marketplace: can be uninstalled
@@ -80,7 +81,15 @@ export interface Reminder {
   repeat?: string; firedAt?: string; toolCallId?: number;
 }
 export interface AssistantSettings {
-  tz: string; dayStartsAt: string; morningAt: string; eveningAt: string; jobsModel: string;
+  tz: string; dayStartsAt: string; morningAt: string; eveningAt: string; jobsModel: string; defaultModel: string;
+}
+
+// GET /api/models: each agent's status, the models it offers, and the resolved
+// default and jobs choices (/api/models).
+export interface ModelsInfo {
+  agents: { name: string; status: 'ok' | 'signed_out' | 'missing' | 'error'; detail: string; signIn: string }[];
+  models: { id: string; name: string; agent: string }[];
+  defaultModel: string; jobsModel: string; detectedAt: string;
 }
 export interface DueResult {
   day: string; conversationId: string;
