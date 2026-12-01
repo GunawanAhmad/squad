@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	sdk "github.com/coder/acp-go-sdk"
@@ -162,5 +163,64 @@ func TestClaudeCleanupPath(t *testing.T) {
 	}
 	if _, err := os.Stat(transcript); !os.IsNotExist(err) {
 		t.Fatalf("transcript still there: %v", err)
+	}
+}
+
+// The app dials one binary; its cleanup must use that one, not whatever
+// `opencode` resolves to.
+func TestOpenCodeCleanupUsesItsBinary(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "opencode-fake")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/db-args\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := NewOpenCode(Config{Home: home}, bin, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.f.cleanup(home, "/w", "ses_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, "db-args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("db calls = %q, want the startup prune and one delete", lines)
+	}
+	if lines[0] != "db delete from session" {
+		t.Fatalf("startup prune = %q", lines[0])
+	}
+	if lines[1] != "db delete from session where id = 'ses_1'" {
+		t.Fatalf("delete = %q", lines[1])
+	}
+}
+
+// A session id that is not OpenCode's own shape never reaches the command.
+func TestOpenCodeCleanupRejectsStrangeIDs(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "opencode-fake")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/db-args\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewOpenCode(Config{Home: home}, bin, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.f.cleanup(home, "/w", `x'; drop table session; --`); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "db-args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 || strings.Contains(string(raw), "drop table") {
+		t.Fatalf("cleanup ran a strange id: %q", raw)
 	}
 }

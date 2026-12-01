@@ -1,6 +1,8 @@
 package acp
 
 import (
+	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"regexp"
@@ -60,24 +62,51 @@ func NewOpenCode(cfg Config, bin string, apiKey string) (*Model, error) {
 		cfg.Dial = CommandDialer(bin, []string{"acp", "--pure"}, cfg.Home,
 			agentEnv(cfg.Home, "OPENCODE_API_KEY="+apiKey), "opencode-acp")
 	}
-	return newModel(openCodeFlavor, cfg), nil
+	f := openCodeFlavor
+	// Cleanup must use the same binary the app dials, not whatever `opencode`
+	// resolves to now.
+	f.cleanup = func(home, _ string, id sdk.SessionId) error {
+		return openCodeCleanup(bin, home, id)
+	}
+	pruneOpenCodeSessions(bin, cfg.Home)
+	return newModel(f, cfg), nil
+}
+
+// pruneOpenCodeSessions deletes every session left in the agent home. A turn
+// deletes its own session, so anything still there is from a crash or a
+// failed delete; the home holds only chats.
+//
+// Shortcut: it wipes the whole home's sessions. Narrow it when task sessions
+// share this home.
+func pruneOpenCodeSessions(bin, home string) {
+	if err := openCodeDB(bin, home, "delete from session"); err != nil {
+		log.Printf("opencode: pruning stored sessions: %v", err)
+	}
 }
 
 // openCodeCleanup deletes the session from OpenCode's own storage. It has no
 // session/delete, and session/close leaves the conversation in its database:
 // without this, every chat turn would stay there (and outlive a forget).
-func openCodeCleanup(home, _ string, id sdk.SessionId) error {
+func openCodeCleanup(bin, home string, id sdk.SessionId) error {
 	sid := string(id)
 	if !openCodeSessionIDRe.MatchString(sid) {
 		return nil
 	}
-	cmd := exec.Command("opencode", "db", "delete from session where id = '"+sid+"'")
+	return openCodeDB(bin, home, "delete from session where id = '"+sid+"'")
+}
+
+// openCodeDB runs one statement against OpenCode's database.
+func openCodeDB(bin, home, query string) error {
+	cmd := exec.Command(bin, "db", query)
 	cmd.Dir = home
 	// No app environment, and no OPENCODE_API_KEY: deleting a row needs
 	// neither.
 	cmd.Env = agentEnv(home)
-	_, err := cmd.CombinedOutput()
-	return err
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // agentEnv is the whole environment an agent gets: PATH from the app's own,

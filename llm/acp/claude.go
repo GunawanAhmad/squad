@@ -45,6 +45,9 @@ var claudeFlavor = flavor{
 				"tools":           []string{},
 				"disallowedTools": claudeBuiltins,
 				"allowedTools":    []string{"mcp__squad__*"},
+				// Only the MCP servers this session is given: the signed-in
+				// account's connectors must not start or offer tools.
+				"strictMcpConfig": true,
 			},
 		}})
 		return sdk.NewSessionRequest{
