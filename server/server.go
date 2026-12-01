@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"squad/character"
+	"squad/llm/acp"
 	"squad/runner"
 	"squad/store"
 )
@@ -51,13 +52,23 @@ type Server struct {
 	runner    *runner.Runner
 	engine    *daily.Engine    // the daily agent's check-ins; nil in tests that do not poll
 	closer    *runner.Closer   // the day close for every character; nil in tests that do not poll
+	catalog   *acp.Catalog     // detected models; nil in tests that never touch them
 	now       func() time.Time // injectable clock for tests
 }
 
 // New serves the API for chars, backed by db. engine and closer drive the
 // poll (/api/assistant/due); either may be nil when nothing polls.
-func New(chars *character.Roster, db *store.Store, turns *runner.Runner, engine *daily.Engine, closer *runner.Closer) *Server {
-	return &Server{roster: chars, db: db, records: db, runner: turns, engine: engine, closer: closer}
+func New(chars *character.Roster, db *store.Store, turns *runner.Runner, engine *daily.Engine, closer *runner.Closer, catalog *acp.Catalog) *Server {
+	return &Server{roster: chars, db: db, records: db, runner: turns, engine: engine, closer: closer, catalog: catalog}
+}
+
+// available is the catalog's model ids; nil when no catalog is wired (tests
+// that build &Server{} keep working, with the character's own model).
+func (s *Server) available() []string {
+	if s.catalog == nil {
+		return nil
+	}
+	return s.catalog.Snapshot().IDs()
 }
 
 // settings is settings.tz and the day boundary; records is nil in tests.
@@ -140,7 +151,7 @@ func (s *Server) handleCharacters(w http.ResponseWriter, _ *http.Request) {
 // marketplace one the UI may uninstall; daily the one that keeps the day.
 func (s *Server) publicCharacter(c character.Character) map[string]any {
 	return map[string]any{
-		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model), "models": c.Models,
+		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model),
 		"discretion": character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
 		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily,
 	}
@@ -281,7 +292,9 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown character", http.StatusBadRequest)
 		return
 	}
-	provider, model, err := character.ResolveModel(c, req.Model)
+	available := s.available()
+	set := s.settings(r.Context())
+	provider, model, err := character.ResolveModel(c, req.Model, available, runner.DefaultModel(available, set.DefaultModel))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

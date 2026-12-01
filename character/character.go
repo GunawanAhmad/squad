@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
+	"squad/llm"
 	"squad/runner"
 	"squad/tools"
 )
@@ -20,7 +20,6 @@ type Character struct {
 	Persona  string          `json:"persona"`
 	Provider string          `json:"provider"`
 	Model    string          `json:"model"`
-	Models   []string        `json:"models"` // optional picker choices (see Choice); must include the default
 	Tools    []string        `json:"tools"`
 	// Daily marks the agent that keeps the user's day: one thread per day,
 	// check-ins, and the task, activity and reminder tools. Only agents shipped
@@ -105,34 +104,41 @@ func Validate(list []Character, reg *tools.Registry) error {
 		if c.Discretion != nil && (*c.Discretion < 0 || *c.Discretion > 10) {
 			return fmt.Errorf("character %q: discretion must be 0-10, not %d", c.ID, *c.Discretion)
 		}
-		if len(c.Models) > 0 && !slices.Contains(c.Models, Choice(c.Provider, c.Model)) {
-			return fmt.Errorf("character %q: models must include %q", c.ID, Choice(c.Provider, c.Model))
-		}
 	}
 	return nil
 }
 
-// Choice is how a provider+model pair appears in the picker: "claude/opus", or a bare opencode model name.
+// Choice is how a provider+model pair appears in the picker: "claude/opus", or
+// an OpenCode model id. A bare OpenCode model name from an earlier version
+// gets the prefix, so stored values and shipped agents keep matching.
 func Choice(provider, model string) string {
 	if provider == "claude" {
 		return "claude/" + model
 	}
-	return model
+	return llm.NormalizeChoice(model)
 }
 
-// ResolveModel validates a picker choice against the character's allowlist and
-// returns the provider/model to use.
-func ResolveModel(c Character, requested string) (provider, model string, err error) {
-	provider, model = c.Provider, c.Model
-	if requested == "" || requested == Choice(c.Provider, c.Model) {
-		return provider, model, nil
+// ResolveModel picks the model a turn runs on. A non-empty requested choice
+// must be in available, else the request fails with "unknown model". The
+// character's own model wins when available, then the caller's default (which
+// runner.DefaultModel already resolved). An empty available — detection has
+// not finished, or found nothing — accepts only the character's own model.
+func ResolveModel(c Character, requested string, available []string, defaultModel string) (provider, model string, err error) {
+	own := Choice(c.Provider, c.Model)
+	choice := ""
+	switch {
+	case requested != "":
+		choice = llm.NormalizeChoice(requested)
+		if !slices.Contains(available, choice) && !(len(available) == 0 && choice == own) {
+			return "", "", errors.New("unknown model")
+		}
+	case len(available) == 0:
+		choice = own
+	case slices.Contains(available, own):
+		choice = own
+	default:
+		choice = llm.NormalizeChoice(defaultModel)
 	}
-	if !slices.Contains(c.Models, requested) {
-		return "", "", errors.New("unknown model")
-	}
-	provider, model = "", requested
-	if m, ok := strings.CutPrefix(requested, "claude/"); ok {
-		provider, model = "claude", m
-	}
-	return provider, model, nil
+	p, model := llm.SplitChoice(choice)
+	return string(p), model, nil
 }

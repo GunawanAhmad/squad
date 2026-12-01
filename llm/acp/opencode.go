@@ -10,11 +10,9 @@ import (
 	"time"
 
 	sdk "github.com/coder/acp-go-sdk"
-)
 
-// openCodeGoProvider is the OpenCode Go gateway's provider id. Its models show
-// up as "<id>/deepseek-v4.1-flash" once the CLI is signed in to it.
-const openCodeGoProvider = "opencode-go"
+	"squad/llm"
+)
 
 // squadAgentPrompt is OpenCode's squad agent. OpenCode 1.19.4 ignores the ACP
 // systemPrompt, so the persona and history travel in the message instead; this
@@ -37,7 +35,7 @@ var openCodeFlavor = flavor{
 		if strings.Contains(model, "/") {
 			return model
 		}
-		return openCodeGoProvider + "/" + model
+		return llm.OpenCodeGoPrefix + model
 	},
 	pickerID: func(value string) string { return value },
 	usage:    sdkUsage,

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"squad/llm"
 	"squad/store"
 )
 
@@ -23,21 +24,23 @@ const (
 )
 
 const (
-	SettingTZ          = "tz"
-	SettingDayStartsAt = "day_starts_at"
-	SettingMorningAt   = "morning_at"
-	SettingEveningAt   = "evening_at"
-	SettingJobsModel   = "jobs_model"
+	SettingTZ           = "tz"
+	SettingDayStartsAt  = "day_starts_at"
+	SettingMorningAt    = "morning_at"
+	SettingEveningAt    = "evening_at"
+	SettingJobsModel    = "jobs_model"
+	SettingDefaultModel = "default_model"
 )
 
 // Settings is the time-related configuration the daily loop needs.
 type Settings struct {
-	TZ          string
-	Loc         *time.Location
-	DayStartsAt time.Duration
-	MorningAt   time.Duration
-	EveningAt   time.Duration
-	JobsModel   string
+	TZ           string
+	Loc          *time.Location
+	DayStartsAt  time.Duration
+	MorningAt    time.Duration
+	EveningAt    time.Duration
+	JobsModel    string
+	DefaultModel string
 }
 
 // SettingsStore is the slice of the store LoadSettings reads.
@@ -93,7 +96,8 @@ func LoadSettings(ctx context.Context, s SettingsStore) Settings {
 	} else {
 		out.EveningAt = d
 	}
-	out.JobsModel = strings.TrimSpace(vals[SettingJobsModel])
+	out.JobsModel = llm.NormalizeChoice(strings.TrimSpace(vals[SettingJobsModel]))
+	out.DefaultModel = llm.NormalizeChoice(strings.TrimSpace(vals[SettingDefaultModel]))
 	return out
 }
 

@@ -187,7 +187,9 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unknown character", http.StatusBadRequest)
 			return
 		}
-		provider, model, err := character.ResolveModel(c, "")
+		available := s.available()
+		set := s.settings(r.Context())
+		provider, model, err := character.ResolveModel(c, "", available, runner.DefaultModel(available, set.DefaultModel))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

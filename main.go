@@ -143,7 +143,9 @@ func main() {
 		if !ok {
 			return runner.Character{}, false
 		}
-		provider, model, _ := character.ResolveModel(c, "") // "" is always the default: no error
+		ids := agentSet.Catalog.Snapshot().IDs()
+		set := runner.LoadSettings(context.Background(), db)
+		provider, model, _ := character.ResolveModel(c, "", ids, runner.DefaultModel(ids, set.DefaultModel))
 		return character.ToAssistant(c, provider, model), true
 	}
 	// The day close always runs: it keeps every character's memory.
@@ -154,7 +156,7 @@ func main() {
 	engine := &daily.Engine{Store: db, Runner: turns, Now: runner.Now, Setting: settings, Daily: dailyAgent}
 
 	mux := http.NewServeMux()
-	server.New(chars, db, turns, engine, closer).Routes(mux)
+	server.New(chars, db, turns, engine, closer, agentSet.Catalog).Routes(mux)
 	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 
 	if os.Getenv("DEV") != "" {

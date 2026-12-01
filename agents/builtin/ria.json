@@ -41,12 +41,6 @@
   },
   "provider": "claude",
   "model": "opus",
-  "models": [
-    "claude/opus",
-    "claude/sonnet",
-    "claude/haiku",
-    "deepseek-v4.1-flash"
-  ],
   "tools": [
     "web_search",
     "fetch_url",

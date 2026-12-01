@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // Message is one stored conversation message in the neutral format.
@@ -77,3 +78,26 @@ const (
 	OpenCodeProvider Provider = "opencode"
 	ClaudeProvider   Provider = "claude"
 )
+
+// OpenCodeGoPrefix is what an OpenCode model id starts with when the stored
+// value is a bare name: earlier versions stored "deepseek-v4.1-flash".
+const OpenCodeGoPrefix = "opencode-go/"
+
+// NormalizeChoice turns a stored picker value into a picker id: an empty value
+// stays empty, and a bare model name gets the OpenCode Go prefix. A value with
+// a provider already ("claude/opus", "openrouter/a/b") is left alone.
+func NormalizeChoice(choice string) string {
+	if choice == "" || strings.Contains(choice, "/") {
+		return choice
+	}
+	return OpenCodeGoPrefix + choice
+}
+
+// SplitChoice is the one rule for which agent and model a picker id names:
+// "claude/x" is Claude Code, anything else is OpenCode's own model id.
+func SplitChoice(choice string) (provider Provider, model string) {
+	if m, ok := strings.CutPrefix(choice, "claude/"); ok {
+		return ClaudeProvider, m
+	}
+	return OpenCodeProvider, NormalizeChoice(choice)
+}

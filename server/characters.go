@@ -157,7 +157,7 @@ func (s *Server) handleDraftCharacter(w http.ResponseWriter, r *http.Request) {
 func (s *Server) defaultModel(ctx context.Context) string {
 	choices := s.modelChoices()
 	if s.runner != nil {
-		if _, id, err := s.runner.JobsModel(s.settings(ctx)); err == nil && slices.Contains(choices, id) {
+		if _, id, err := s.runner.JobsModel(s.settings(ctx)); err == nil && (len(choices) == 0 || slices.Contains(choices, id)) {
 			return id
 		}
 	}
@@ -324,8 +324,9 @@ func (s *Server) buildCharacter(ctx context.Context, d charDraft) (character.Cha
 	if d.Model == "" {
 		d.Model = s.defaultModel(ctx)
 	}
-	choices := s.modelChoices()
-	if !slices.Contains(choices, d.Model) {
+	// With no catalog (detection has not run), any model is accepted: there is
+	// nothing to check it against yet.
+	if choices := s.modelChoices(); len(choices) > 0 && !slices.Contains(choices, d.Model) {
 		return character.Character{}, fmt.Errorf("unknown model %q", d.Model)
 	}
 	provider, model := "", d.Model
@@ -345,7 +346,7 @@ func (s *Server) buildCharacter(ctx context.Context, d charDraft) (character.Cha
 	return character.Character{
 		ID: s.freeID(d.Name), Name: d.Name, UI: ui,
 		Persona:  d.Persona + memoryInstructions(d.Tools),
-		Provider: provider, Model: model, Models: choices,
+		Provider: provider, Model: model,
 		Tools: d.Tools, Context: "memory", Discretion: &discretion,
 	}, nil
 }
@@ -385,19 +386,8 @@ func memoryInstructions(list []string) string {
 	return "\n\nYou have your own memory of this user from your own conversations: " + strings.Join(parts, ", ") + "."
 }
 
-// modelChoices is every model some character already offers, default first
-// per character: a new character may pick any of them.
-func (s *Server) modelChoices() []string {
-	var out []string
-	for _, c := range s.roster.All() {
-		for _, m := range append([]string{character.Choice(c.Provider, c.Model)}, c.Models...) {
-			if m != "" && !slices.Contains(out, m) {
-				out = append(out, m)
-			}
-		}
-	}
-	return out
-}
+// modelChoices is the catalog's models: a new character may pick any of them.
+func (s *Server) modelChoices() []string { return s.available() }
 
 // freeID turns a name into an unused id: "Dr. Pip" → "dr-pip", then "dr-pip-2".
 func (s *Server) freeID(name string) string {

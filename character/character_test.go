@@ -71,7 +71,6 @@ func TestCharactersConfigRejectsBadTools(t *testing.T) {
 		"unknown tool":        func(l []Character) { l[1].Tools = []string{"nope"} },
 		"bad context":         func(l []Character) { l[1].Context = "everything" },
 		"old profile context": func(l []Character) { l[1].Context = "profile" },
-		"missing default":     func(l []Character) { l[1].Models = []string{"other"} },
 		"duplicate id":        func(l []Character) { l[1].ID = "assistant" },
 		"two daily agents":    func(l []Character) { l[1].Daily = true },
 	}
@@ -216,4 +215,48 @@ func allTools() *tools.Registry {
 	r := tools.New()
 	daily.Register(r)
 	return r
+}
+
+func TestResolveModel(t *testing.T) {
+	socrates := Character{Provider: "", Model: "deepseek-v4.1-flash"}
+	ria := Character{Provider: "claude", Model: "opus"}
+	avail := []string{"claude/opus", "opencode-go/deepseek-v4.1-flash", "openrouter/x"}
+	const def = "claude/opus"
+	cases := []struct {
+		name      string
+		c         Character
+		requested string
+		available []string
+		def       string
+		provider  string
+		model     string
+		wantErr   bool
+	}{
+		{"own bare model matches the catalog", socrates, "", avail, def, "opencode", "opencode-go/deepseek-v4.1-flash", false},
+		{"a requested provider id", socrates, "openrouter/x", avail, def, "opencode", "openrouter/x", false},
+		{"an old saved bare value", socrates, "deepseek-v4.1-flash", avail, def, "opencode", "opencode-go/deepseek-v4.1-flash", false},
+		{"a requested model outside the catalog", socrates, "nope/x", avail, def, "", "", true},
+		{"own model gone falls back to the default", socrates, "", []string{"openrouter/x"}, "openrouter/x", "opencode", "openrouter/x", false},
+		{"an empty catalog uses the own model", socrates, "", nil, "", "opencode", "opencode-go/deepseek-v4.1-flash", false},
+		{"an empty catalog rejects a choice", socrates, "openrouter/x", nil, "", "", "", true},
+		{"claude character falls back", ria, "", []string{"openrouter/x"}, "openrouter/x", "opencode", "openrouter/x", false},
+		{"own claude model is kept", ria, "claude/opus", avail, def, "claude", "opus", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, model, err := ResolveModel(tc.c, tc.requested, tc.available, tc.def)
+			if tc.wantErr {
+				if err == nil || err.Error() != "unknown model" {
+					t.Fatalf("err = %v, want unknown model", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if provider != tc.provider || model != tc.model {
+				t.Fatalf("got (%q, %q), want (%q, %q)", provider, model, tc.provider, tc.model)
+			}
+		})
+	}
 }

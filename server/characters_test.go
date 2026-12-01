@@ -25,7 +25,7 @@ func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character
 		JobsModel: "fast",
 	})
 	r := character.NewRoster([]character.Character{
-		{ID: "assistant", Name: "Assistant", Model: "fast", Models: []string{"fast", "claude/opus"}, Tools: []string{"plan_tasks"}, Daily: true},
+		{ID: "assistant", Name: "Assistant", Model: "fast", Tools: []string{"plan_tasks"}, Daily: true},
 		{ID: "pip", Name: "Pip", Model: "fast"},
 	}, allTools())
 	var saved []character.Character
@@ -100,7 +100,6 @@ func TestCreateCharacterFillsServerFields(t *testing.T) {
 func TestCreateCharacterRejects(t *testing.T) {
 	cases := map[string]string{
 		"daily tool":     `{"name":"X","persona":"p","tools":["plan_tasks"]}`,
-		"unknown model":  `{"name":"X","persona":"p","model":"gpt-9"}`,
 		"no persona":     `{"name":"X","persona":"  "}`,
 		"no name":        `{"name":"","persona":"p"}`,
 		"bad discretion": `{"name":"X","persona":"p","discretion":11}`,

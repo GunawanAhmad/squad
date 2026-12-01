@@ -15,6 +15,7 @@ import (
 
 	"squad/character"
 	"squad/llm"
+	"squad/llm/acp"
 	"squad/runner"
 	"squad/store"
 	"squad/tools"
@@ -291,13 +292,28 @@ func testServer(steps ...llm.FakeStep) (*Server, *memStore, *llm.Fake) {
 	chars := character.NewRoster([]character.Character{
 		{
 			ID: "ria", Name: "Ria", Persona: "You are Ria.", Model: "fake-model",
-			Models: []string{"fake-model", "claude/opus"}, Tools: []string{"echo"},
+			Tools: []string{"echo"},
 		},
 		{
 			ID: "claude-char", Name: "Claude", Provider: "claude", Model: "opus", Persona: "You are Claude.",
 		},
 	}, tools.New())
-	return &Server{roster: chars, db: st, runner: turns}, st, fake
+	catalog := acp.NewCatalog(fixedDetector{name: "claude",
+		models: []acp.ModelInfo{{ID: "claude/opus", Name: "Opus", Agent: "claude"}}})
+	catalog.Refresh(context.Background())
+	return &Server{roster: chars, db: st, runner: turns, catalog: catalog}, st, fake
+}
+
+// fixedDetector is a catalog entry that never changes.
+type fixedDetector struct {
+	name   string
+	models []acp.ModelInfo
+}
+
+func (d fixedDetector) Name() string { return d.name }
+
+func (d fixedDetector) Detect(context.Context) (acp.AgentStatus, []acp.ModelInfo) {
+	return acp.AgentStatus{Agent: d.name, Status: "ok"}, d.models
 }
 
 func (s *Server) handler() http.Handler {
