@@ -183,7 +183,8 @@ func (s *Server) handleCreateCharacter(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.publicCharacter(c))
+	available, defaultModel := s.characterDefaults(r.Context())
+	writeJSON(w, http.StatusCreated, s.publicCharacter(c, available, defaultModel))
 }
 
 // handleCharacterDraft returns a custom character's editable fields, the same
@@ -242,7 +243,8 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "update character", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.publicCharacter(c))
+	available, defaultModel := s.characterDefaults(r.Context())
+	writeJSON(w, http.StatusOK, s.publicCharacter(c, available, defaultModel))
 }
 
 // handleDeleteCharacter hides a custom character. It refuses while the

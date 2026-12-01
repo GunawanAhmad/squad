@@ -122,6 +122,9 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/rooms/{id}", s.handleDeleteRoom)
 
 	// The Today panel's records are daily.API's (main.go mounts it).
+	mux.HandleFunc("GET /api/models", s.handleModels)
+	mux.HandleFunc("POST /api/models/refresh", s.handleRefreshModels)
+
 	mux.HandleFunc("GET /api/assistant/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/assistant/settings", s.handlePutSettings)
 	mux.HandleFunc("GET /api/assistant/due", s.handleDue)
@@ -137,22 +140,34 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/memory/profile", s.handlePutProfile)
 }
 
-func (s *Server) handleCharacters(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleCharacters(w http.ResponseWriter, r *http.Request) {
 	list := s.roster.All()
+	available, defaultModel := s.characterDefaults(r.Context())
 	public := make([]map[string]any, 0, len(list))
 	for _, c := range list {
-		public = append(public, s.publicCharacter(c))
+		public = append(public, s.publicCharacter(c, available, defaultModel))
 	}
 	writeJSON(w, http.StatusOK, public)
+}
+
+// characterDefaults is the catalog and the default model it resolves to, read
+// once per request.
+func (s *Server) characterDefaults(ctx context.Context) (available []string, defaultModel string) {
+	available = s.available()
+	return available, runner.DefaultModel(available, s.settings(ctx).DefaultModel)
 }
 
 // publicCharacter is what the browser sees of a character: no persona or tools.
 // custom marks one made in the app, which the UI may edit and delete;
 // marketplace one the UI may uninstall; daily the one that keeps the day.
-func (s *Server) publicCharacter(c character.Character) map[string]any {
+// effectiveModel is what a turn would use now, so the header can say when the
+// character's own model is not available.
+func (s *Server) publicCharacter(c character.Character, available []string, defaultModel string) map[string]any {
+	provider, model, _ := character.ResolveModel(c, "", available, defaultModel)
 	return map[string]any{
 		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model),
-		"discretion": character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
+		"effectiveModel": character.Choice(provider, model),
+		"discretion":     character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
 		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily,
 	}
 }

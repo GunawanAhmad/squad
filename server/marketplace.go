@@ -9,11 +9,12 @@ import (
 
 // handleMarketplace lists the agents shipped in agents/marketplace and which
 // of them are installed.
-func (s *Server) handleMarketplace(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleMarketplace(w http.ResponseWriter, r *http.Request) {
 	catalog := s.roster.Catalog()
+	available, defaultModel := s.characterDefaults(r.Context())
 	out := make([]map[string]any, 0, len(catalog))
 	for _, c := range catalog {
-		p := s.publicCharacter(c)
+		p := s.publicCharacter(c, available, defaultModel)
 		_, p["installed"] = s.roster.Get(c.ID)
 		out = append(out, p)
 	}
@@ -36,7 +37,8 @@ func (s *Server) handleInstallAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, _ := s.roster.Get(id)
-	writeJSON(w, http.StatusOK, s.publicCharacter(c))
+	available, defaultModel := s.characterDefaults(r.Context())
+	writeJSON(w, http.StatusOK, s.publicCharacter(c, available, defaultModel))
 }
 
 // handleUninstallAgent takes a marketplace agent out of the roster and keeps

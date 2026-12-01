@@ -3,9 +3,11 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"squad/llm"
 	"squad/runner"
 )
 
@@ -19,11 +21,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TZ          *string `json:"tz,omitempty"`
-		DayStartsAt *string `json:"dayStartsAt,omitempty"`
-		MorningAt   *string `json:"morningAt,omitempty"`
-		EveningAt   *string `json:"eveningAt,omitempty"`
-		JobsModel   *string `json:"jobsModel,omitempty"`
+		TZ           *string `json:"tz,omitempty"`
+		DayStartsAt  *string `json:"dayStartsAt,omitempty"`
+		MorningAt    *string `json:"morningAt,omitempty"`
+		EveningAt    *string `json:"eveningAt,omitempty"`
+		JobsModel    *string `json:"jobsModel,omitempty"`
+		DefaultModel *string `json:"defaultModel,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
@@ -55,8 +58,22 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		vals[pair.key] = runner.ClockString(d)
 	}
+	available := s.available()
 	if req.JobsModel != nil {
-		vals[runner.SettingJobsModel] = strings.TrimSpace(*req.JobsModel)
+		v := llm.NormalizeChoice(strings.TrimSpace(*req.JobsModel))
+		if v != "" && len(available) > 0 && !slices.Contains(available, v) {
+			http.Error(w, "unknown model", http.StatusBadRequest)
+			return
+		}
+		vals[runner.SettingJobsModel] = v
+	}
+	if req.DefaultModel != nil {
+		v := llm.NormalizeChoice(strings.TrimSpace(*req.DefaultModel))
+		if v != "" && len(available) > 0 && !slices.Contains(available, v) {
+			http.Error(w, "unknown model", http.StatusBadRequest)
+			return
+		}
+		vals[runner.SettingDefaultModel] = v
 	}
 	if err := s.records.SetSettings(r.Context(), vals); err != nil {
 		serverError(w, "save settings", err)
@@ -67,10 +84,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 
 func settingsJSON(set runner.Settings) map[string]any {
 	return map[string]any{
-		"tz":          set.TZ,
-		"dayStartsAt": runner.ClockString(set.DayStartsAt),
-		"morningAt":   runner.ClockString(set.MorningAt),
-		"eveningAt":   runner.ClockString(set.EveningAt),
-		"jobsModel":   set.JobsModel,
+		"tz":           set.TZ,
+		"dayStartsAt":  runner.ClockString(set.DayStartsAt),
+		"morningAt":    runner.ClockString(set.MorningAt),
+		"eveningAt":    runner.ClockString(set.EveningAt),
+		"jobsModel":    set.JobsModel,
+		"defaultModel": set.DefaultModel,
 	}
 }

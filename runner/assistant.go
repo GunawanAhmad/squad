@@ -625,11 +625,7 @@ func (r *Runner) Model(provider llm.Provider) (llm.Model, bool) {
 // jobs_model setting when it is set and available, else the default model.
 // With nothing detected and nothing set, jobs fail with ErrNoModel.
 func (r *Runner) JobsModel(set Settings) (llm.Model, string, error) {
-	available := r.availableIDs()
-	choice := llm.NormalizeChoice(set.JobsModel)
-	if choice == "" || (len(available) > 0 && !slices.Contains(available, choice)) {
-		choice = DefaultModel(available, set.DefaultModel)
-	}
+	choice := JobsChoice(r.availableIDs(), set)
 	if choice == "" {
 		return nil, "", ErrNoModel
 	}
