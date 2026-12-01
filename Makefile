@@ -3,7 +3,7 @@ export GOFLAGS := -buildvcs=false
 # Not ./...: frontend/node_modules contains stray Go packages (flatted).
 GO_PKGS := $(shell go list ./... 2>/dev/null | grep -v node_modules)
 
-.PHONY: dev ui web lint build test search eval down
+.PHONY: dev ui web lint build test search eval down acp
 
 # Everything with hot reload on one URL: compose services, Vite with HMR, and
 # the Go server rebuilt and restarted when Go/SQL/agents/*.json/.env change.
@@ -40,6 +40,10 @@ eval:
 
 search:
 	docker compose up -d --wait
+
+# The Claude Code ACP adapter, pinned; agent-home is gitignored. `chat:` needs it.
+acp:
+	npm install --prefix agent-home/npm @agentclientprotocol/claude-agent-acp@0.113.0
 
 down:
 	docker compose down
