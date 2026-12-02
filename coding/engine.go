@@ -642,6 +642,11 @@ func (e *Engine) Undo(ctx context.Context, turnID int64, paths []string) (UndoRe
 }
 
 // OpenTask is the chat's open task, if it has one.
+// Project is a registered project, for the coder's chat prompt.
+func (e *Engine) Project(ctx context.Context, id int64) (store.CodeProject, error) {
+	return e.Store.GetCodeProject(ctx, id)
+}
+
 func (e *Engine) OpenTask(ctx context.Context, conversationID string) (store.CodeTask, bool, error) {
 	t, err := e.Store.OpenCodeTask(ctx, conversationID)
 	if errors.Is(err, store.ErrNotFound) {

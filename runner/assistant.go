@@ -160,6 +160,8 @@ type TurnRequest struct {
 	// handed to tools (start_task). Zero for every other turn.
 	TaskProject int64
 	TaskMode    string
+	// Project is the coder's picked project, rendered for the system prompt.
+	Project string
 }
 
 // Event mirrors the NDJSON the frontend already knows.
@@ -289,7 +291,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 	cctx := BuildContext(ContextInput{
 		Character: req.Character, Memory: memory, History: history, Summary: conv.Summary,
 		Window: r.window, Now: now, Settings: set, Today: today, RecentDays: recentDays, Retrieved: retrieved,
-		Names: req.Names, Listeners: req.Listeners,
+		Names: req.Names, Listeners: req.Listeners, Project: req.Project,
 	})
 
 	retrievedMessages, retrievedFacts := Retrieved{}.splitIDs(retrieved)

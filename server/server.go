@@ -60,6 +60,7 @@ type Server struct {
 // Coder runs coding tasks: a coder's chat goes to its open task.
 type Coder interface {
 	OpenTask(ctx context.Context, conversationID string) (store.CodeTask, bool, error)
+	Project(ctx context.Context, id int64) (store.CodeProject, error)
 	Turn(ctx context.Context, task store.CodeTask, c runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error)
 }
 
@@ -351,6 +352,9 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if coder {
 		turnReq.TaskProject, turnReq.TaskMode = req.ProjectID, req.Mode
+		if p, err := s.coding.Project(r.Context(), req.ProjectID); err == nil {
+			turnReq.Project = projectBlock(p)
+		}
 	}
 	res, err := s.runner.Turn(r.Context(), turnReq, stream.event)
 	if err == nil && coder {
@@ -536,3 +540,15 @@ var (
 	pathInt     = httpx.PathInt
 	recordError = httpx.RecordError
 )
+
+// projectBlock tells a coder which project the composer picked. A chat turn
+// can't see the folder, so it points the coder at start_task for any look.
+func projectBlock(p store.CodeProject) string {
+	kind := "a folder"
+	if p.IsGit {
+		kind = "a git repo"
+	}
+	return fmt.Sprintf("\n\n<project>\nThe user picked the project %q (%s at %s) for this chat. "+
+		"You can't see its files from chat. To read, explain or change its code, call start_task with a one-line goal; "+
+		"the task works inside that folder.\n</project>\n", p.Name, kind, p.Path)
+}

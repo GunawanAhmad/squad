@@ -22,6 +22,7 @@ const (
 	budgetDigest    = 2000
 	budgetRecall    = 1500
 	budgetRoom      = 700
+	budgetProject   = 700
 	budgetSummary   = 1200
 	truncatedSuffix = "\n…(truncated)\n"
 )
@@ -83,6 +84,8 @@ type ContextInput struct {
 	// Listeners are the other characters present. Non-empty means a room turn,
 	// which tells the character how handing the turn by @mention works.
 	Listeners []string
+	// Project is a coder's picked project (rendered); empty for everyone else.
+	Project string
 }
 
 // BuildContext assembles persona, memory, the day's records, the clock and the
@@ -113,6 +116,10 @@ func BuildContext(in ContextInput) Context {
 	if strings.TrimSpace(memory) != "" {
 		system += fit("memory", "\n\n"+memory, budgetMemory)
 		sections = append(sections, "memory")
+	}
+	if in.Project != "" {
+		system += fit("project", in.Project, budgetProject)
+		sections = append(sections, "project")
 	}
 	if len(in.Listeners) > 0 {
 		system += fit("room", "\n\n<room>\nYou are in a room with "+strings.Join(in.Listeners, ", ")+

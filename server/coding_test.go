@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -37,6 +38,13 @@ func (f *fakeCoder) OpenTask(_ context.Context, _ string) (store.CodeTask, bool,
 		return store.CodeTask{}, false, nil
 	}
 	return *f.open, true, nil
+}
+
+func (f *fakeCoder) Project(_ context.Context, id int64) (store.CodeProject, error) {
+	if id != 3 {
+		return store.CodeProject{}, store.ErrNotFound
+	}
+	return store.CodeProject{ID: 3, Name: "guna", Path: "/home/u/code/guna", IsGit: true}, nil
 }
 
 func (f *fakeCoder) Turn(_ context.Context, task store.CodeTask, _ runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error) {
@@ -95,6 +103,25 @@ func TestCoderChatWithOpenTaskGoesToTask(t *testing.T) {
 	}
 	if len(coder.inputs) != 1 || coder.inputs[0] != "also add a test" || coder.roles[0] != "user" {
 		t.Fatalf("task turn: %v %v", coder.inputs, coder.roles)
+	}
+}
+
+func TestCoderChatKnowsPickedProject(t *testing.T) {
+	s, fake := coderServer(t, &fakeCoder{}, llm.FakeStep{Text: "It's a web app."})
+	h := s.handler()
+	id := createConversation(t, h, "dev")
+	w := doJSON(t, h, "POST", "/api/conversations/"+id+"/messages", `{"content":"what is guna about?","projectId":3,"mode":"direct"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("post: %d %s", w.Code, w.Body)
+	}
+	reqs := fake.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests: %d", len(reqs))
+	}
+	for _, want := range []string{`"guna"`, "/home/u/code/guna", "start_task"} {
+		if !strings.Contains(reqs[0].System, want) {
+			t.Fatalf("system prompt lacks %q:\n%s", want, reqs[0].System)
+		}
 	}
 }
 
