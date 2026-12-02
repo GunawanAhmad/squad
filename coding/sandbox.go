@@ -60,7 +60,9 @@ func (sb Sandbox) Policy(p store.CodeProject, kind string) SrtSettings {
 			bins = append(bins, sb.OpenCode)
 		}
 	case "claude":
-		locks = append(locks, filepath.Join(sb.codeHome(kind), acp.ClaudeSettingsFile))
+		for _, p := range acp.ClaudeLockedPaths {
+			locks = append(locks, filepath.Join(sb.codeHome(kind), p))
+		}
 	}
 	return Policy(PolicyInput{
 		Home: sb.UserHome, Folder: p.Path, FolderIsGit: p.IsGit,

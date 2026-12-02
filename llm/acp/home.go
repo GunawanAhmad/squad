@@ -31,12 +31,24 @@ var openCodeBuiltinTools = []string{
 // coding session loads.
 const ClaudeSettingsFile = ".claude/settings.json"
 
+// ClaudeLockedPaths are the coding home's files Claude Code reads at start
+// that decide what it does: its settings and its user instructions. The host
+// writes them on every start and the sandbox makes them read-only, so one
+// task can't steer the next, in any project.
+var ClaudeLockedPaths = []string{ClaudeSettingsFile, ".claude/CLAUDE.md", ".claude/rules"}
+
 // claudeCodeSettings are a coding home's settings: no memory of its own, no
-// hooks, and no way into bypass-permissions mode.
+// hooks, no bypass or auto mode, and file tools kept to the working folder.
+// The block settings are permissions keys: as session options they're ignored.
 var claudeCodeSettings = map[string]any{
 	"autoMemoryEnabled": false,
 	"disableAllHooks":   true,
-	"permissions":       map[string]any{"disableBypassPermissionsMode": "disable"},
+	"permissions": map[string]any{
+		"disableBypassPermissionsMode":         "disable",
+		"disableAutoMode":                      "disable",
+		"blockReadsOutsideWorkingDirectories":  true,
+		"blockWritesOutsideWorkingDirectories": true,
+	},
 }
 
 // ClaudeCodeEnv is the environment a coding Claude gets on top of HOME, PATH
@@ -45,9 +57,22 @@ func ClaudeCodeEnv() []string {
 	return []string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}
 }
 
-// writeClaudeCodeHome writes the coding home's settings, creating it if needed.
+// writeClaudeCodeHome writes the coding home's settings and resets its user
+// instructions (an empty CLAUDE.md, an empty rules folder), creating it if
+// needed. Each must exist before the sandbox starts, so it can be locked.
 func writeClaudeCodeHome(home string) error {
-	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+	dir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("acp: claude code home: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), nil, 0o644); err != nil {
+		return fmt.Errorf("acp: claude code home: %w", err)
+	}
+	rules := filepath.Join(dir, "rules")
+	if err := os.RemoveAll(rules); err != nil {
+		return fmt.Errorf("acp: claude code home: %w", err)
+	}
+	if err := os.Mkdir(rules, 0o755); err != nil {
 		return fmt.Errorf("acp: claude code home: %w", err)
 	}
 	return writeJSON(filepath.Join(home, ClaudeSettingsFile), claudeCodeSettings)

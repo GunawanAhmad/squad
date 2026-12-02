@@ -95,10 +95,10 @@ func claudeTaskMeta() sdk.Meta {
 			"strictMcpConfig": true,
 			// Only the coding home's settings, which the sandbox locks: a
 			// project's .claude/settings.json can't allow commands or add hooks.
-			"settingSources":                       []string{"user"},
-			"blockReadsOutsideWorkingDirectories":  true,
-			"blockWritesOutsideWorkingDirectories": true,
-			"allowDangerouslySkipPermissions":      false,
+			// The block-outside-folder rules are permissions settings, in the
+			// locked settings file (claudeCodeSettings).
+			"settingSources":                  []string{"user"},
+			"allowDangerouslySkipPermissions": false,
 		},
 	}})
 	return meta

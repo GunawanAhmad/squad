@@ -156,8 +156,10 @@ func TestClaudePolicyLocksSettings(t *testing.T) {
 	sb, home := claudeSandbox(t)
 	s := sb.Policy(store.CodeProject{Path: filepath.Join(home, "code", "p")}, "claude")
 	codeHome := filepath.Join(sb.AgentHome, "claude-code")
-	if !slices.Contains(s.Filesystem.DenyWrite, filepath.Join(codeHome, acp.ClaudeSettingsFile)) {
-		t.Fatalf("settings not locked: %v", s.Filesystem.DenyWrite)
+	for _, p := range []string{acp.ClaudeSettingsFile, ".claude/CLAUDE.md", ".claude/rules"} {
+		if !slices.Contains(s.Filesystem.DenyWrite, filepath.Join(codeHome, p)) {
+			t.Fatalf("%s not locked: %v", p, s.Filesystem.DenyWrite)
+		}
 	}
 	if !slices.Contains(s.Filesystem.AllowWrite, codeHome) || slices.Contains(s.Filesystem.AllowWrite, filepath.Join(sb.AgentHome, "opencode-code")) {
 		t.Fatalf("allowWrite: %v", s.Filesystem.AllowWrite)
