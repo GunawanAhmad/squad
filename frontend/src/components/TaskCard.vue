@@ -16,8 +16,9 @@ const undo = ref<{ turnId: number; files: (UndoFile & { keep: boolean })[] } | n
 const deciding = ref(0);
 const showSteps = ref(false);
 
-// The app's own task tools are plumbing, not steps worth showing.
-const steps = computed(() => props.task.tools.filter((t) => !/^squad_(start|finish)_task$/.test(t.title)));
+// The app's own task tools are plumbing, not steps worth showing: OpenCode
+// titles them "squad_finish_task", Claude "squad: finish_task".
+const steps = computed(() => props.task.tools.filter((t) => !/^squad(_|: )(start|finish)_task$/.test(t.title)));
 // A finished task folds to one line; its steps stay a click away.
 const stepsOpen = computed(() => open.value || showSteps.value);
 const doneTurns = computed(() => props.task.turns.filter((t) => t.done));
@@ -31,7 +32,7 @@ const undoable = computed(() => [...props.task.turns].reverse().find((t) => t.do
 function label(t: ToolItem): string {
   if (t.kind === 'execute') return t.command || t.title || 'command';
   if (t.kind === 'edit') return t.diffs.map((d) => d.path.split('/').pop()).join(', ') || t.title || 'edit';
-  return t.title.replace(/^squad_/, '') || t.kind;
+  return t.title.replace(/^squad(_|: )/, '') || t.kind;
 }
 
 function changedText(n: number | undefined): string {

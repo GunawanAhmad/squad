@@ -1,6 +1,7 @@
 package coding
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -180,5 +181,23 @@ func TestUnknownProviderRefused(t *testing.T) {
 	})
 	if !errors.Is(err, ErrNoCodingAgent) {
 		t.Fatalf("NewAgent: %v, want ErrNoCodingAgent", err)
+	}
+}
+
+func TestClaudeSignedInByCredentials(t *testing.T) {
+	sb, _ := claudeSandbox(t)
+	codeHome := filepath.Join(sb.AgentHome, "claude-code")
+	info := sb.Status(context.Background())
+	if info.Claude.SignedIn || info.Claude.SignIn != "HOME="+codeHome+" claude auth login" {
+		t.Fatalf("before sign-in: %+v", info.Claude)
+	}
+	if err := os.MkdirAll(filepath.Join(codeHome, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codeHome, ".claude", ".credentials.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info := sb.Status(context.Background()); !info.Claude.SignedIn {
+		t.Fatalf("after sign-in: %+v", info.Claude)
 	}
 }

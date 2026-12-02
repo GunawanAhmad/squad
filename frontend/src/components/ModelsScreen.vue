@@ -15,6 +15,9 @@ const settings = ref<AssistantSettings | null>(null);
 const busy = ref(false);
 // Coders run OpenCode in their own home, signed in on its own (a capped key).
 const coding = ref<CodingStatus | null>(null);
+const codingAgents = computed(() => coding.value
+  ? [{ name: 'OpenCode', status: coding.value.opencode }, { name: 'Claude', status: coding.value.claude }]
+  : []);
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
 const STATUS_WORDS: Record<string, string> = { signed_out: 'signed out', missing: 'not installed', error: 'error', disabled: 'turned off' };
@@ -195,42 +198,45 @@ async function copy(text: string) {
           >
             No agents to ask yet.
           </p>
-          <div
-            v-if="coding"
-            class="agent-row"
-          >
-            <div class="agent-head">
-              <span class="agent-name">Coding (OpenCode)</span>
-              <span class="agent-side">
-                <span
-                  class="agent-status"
-                  :class="coding.signedIn && coding.srt ? 'ok' : 'signed_out'"
-                >{{ !coding.srt ? 'sandbox not installed' : coding.signedIn ? 'signed in' : 'signed out' }}</span>
-              </span>
-            </div>
-            <p class="hint">
-              Coders sign in separately, so you can give them their own key with a spending cap.
-            </p>
+          <template v-if="coding">
             <div
-              v-if="!coding.srt"
-              class="cmd-row"
+              v-for="ag in codingAgents"
+              :key="ag.name"
+              class="agent-row"
             >
-              <code class="cmd">make acp</code>
-            </div>
-            <div
-              v-else-if="!coding.signedIn"
-              class="cmd-row"
-            >
-              <code class="cmd">{{ coding.signIn }}</code>
-              <AppButton
-                type="button"
-                variant="ghost"
-                @click="copy(coding.signIn)"
+              <div class="agent-head">
+                <span class="agent-name">Coding ({{ ag.name }})</span>
+                <span class="agent-side">
+                  <span
+                    class="agent-status"
+                    :class="ag.status.signedIn && coding.srt ? 'ok' : 'signed_out'"
+                  >{{ !coding.srt ? 'sandbox not installed' : ag.status.signedIn ? 'signed in' : 'signed out' }}</span>
+                </span>
+              </div>
+              <p class="hint">
+                Coders on a {{ ag.name }} model sign in separately, so you can give them their own key with a spending cap.
+              </p>
+              <div
+                v-if="!coding.srt"
+                class="cmd-row"
               >
-                <AppIcon name="copy" /> Copy
-              </AppButton>
+                <code class="cmd">make acp</code>
+              </div>
+              <div
+                v-else-if="!ag.status.signedIn"
+                class="cmd-row"
+              >
+                <code class="cmd">{{ ag.status.signIn }}</code>
+                <AppButton
+                  type="button"
+                  variant="ghost"
+                  @click="copy(ag.status.signIn)"
+                >
+                  <AppIcon name="copy" /> Copy
+                </AppButton>
+              </div>
             </div>
-          </div>
+          </template>
         </section>
 
         <section class="panel stack">

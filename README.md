@@ -224,18 +224,28 @@ and command.
   overwrites a file you changed after the agent, and goes newest turn first.
   A folder doesn't need to be a git repo. Isolated mode (a worktree on its own
   branch) comes next.
-- **The sandbox:** each open task gets its own `opencode acp` process inside
+- **The agent:** Dev's model picks it. An OpenCode model runs tasks on
+  `opencode acp`, a Claude model on Claude Code (`claude-agent-acp`, with its
+  own coding prompt, edits accepted, and no web tools, subagents or hooks).
+  Switching the model while a task is open starts the other agent fresh, with
+  a summary of the task so far.
+- **The sandbox:** each open task gets its own agent process inside
   `srt` (Anthropic's sandbox-runtime, bubblewrap on Linux). It can write only
-  the project folder, its own home (`agent-home/opencode-code`) and `/tmp`; it
-  can't read your home folder except the toolchain folders on your `PATH`, and
-  never `~/.ssh`, `~/.config`, `~/.gnupg`, `~/.aws` or credential files; it
-  reaches only `opencode.ai`, the Go/npm/PyPI registries and the app's tool
-  server. In a git folder it can't write `.git`, so you do the commits. The
+  the project folder, its own home (`agent-home/opencode-code` or
+  `agent-home/claude-code`) and `/tmp`; it can't read your home folder except
+  the toolchain folders on your `PATH`, and never `~/.ssh`, `~/.config`,
+  `~/.gnupg`, `~/.aws` or credential files; it reaches only its model API
+  (`opencode.ai`, or `api.anthropic.com` and `platform.claude.com`), the
+  Go/npm/PyPI registries and the app's tool server. Claude Code's settings
+  file is read-only in the box, and a project's own `.claude/settings.json`
+  is ignored. In a git folder it can't write `.git`, so you do the commits. The
   Projects screen shows the read list per project.
 - **Approvals:** edits inside the folder run; every shell command waits on the
   card for **Approve**, **Allow for this task** (that exact command, this task
   only) or **Reject**. The app never answers "always", so no rule outlives the
-  task. Stop cancels the turn and any waiting request. **Auto-approve
+  task (Claude Code also runs read-only commands such as `ls`, and simple
+  file commands such as `touch`, without asking). Stop cancels the turn and
+  any waiting request. **Auto-approve
   commands** (next to the project picker) turns this off for a project: its
   tasks run commands without asking, still inside the sandbox, and each turn
   can still be undone.
@@ -247,8 +257,9 @@ and command.
 Setup: `make acp` (installs srt), `sudo pacman -S bubblewrap socat` (or your
 distribution's packages), then sign the coding home in on its own, ideally
 with a separate key that has a spending cap, since the agent's shell can read
-it: `HOME=agent-home/opencode-code opencode auth login` and pick OpenCode Go.
-The Models screen shows whether it is ready.
+it: `HOME=agent-home/opencode-code opencode auth login` and pick OpenCode Go
+for coders on OpenCode, `HOME=agent-home/claude-code claude auth login` for
+coders on Claude. The Models screen shows whether each is ready.
 
 ## Run it
 

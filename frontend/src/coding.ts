@@ -7,7 +7,8 @@ import { api } from './api';
 export type Mode = 'direct' | 'isolated';
 export interface Project { id: number; name: string; path: string; defaultMode: Mode; isGit: boolean; autoApprove: boolean }
 export interface DirListing { path: string; parent: string; dirs: { name: string; git: boolean }[] }
-export interface CodingStatus { signedIn: boolean; srt: boolean; signIn: string }
+export interface AgentStatus { signedIn: boolean; signIn: string }
+export interface CodingStatus { srt: boolean; opencode: AgentStatus; claude: AgentStatus }
 export interface UndoFile { path: string; byAgent: boolean }
 
 // One tool call on the task card: the agent's tool_call, updated in place.

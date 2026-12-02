@@ -28,9 +28,15 @@ type API struct {
 
 // StatusInfo is whether coding can run: the coding home signed in, srt there.
 type StatusInfo struct {
+	Srt      bool        `json:"srt"`
+	OpenCode AgentStatus `json:"opencode"`
+	Claude   AgentStatus `json:"claude"`
+}
+
+// AgentStatus is one coding agent's sign-in.
+type AgentStatus struct {
 	SignedIn bool   `json:"signedIn"`
-	Srt      bool   `json:"srt"`
-	SignIn   string `json:"signIn"` // the command that signs the coding home in
+	SignIn   string `json:"signIn"` // the command that signs its coding home in
 }
 
 func (a *API) Routes(mux *http.ServeMux) {

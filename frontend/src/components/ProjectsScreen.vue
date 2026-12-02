@@ -100,11 +100,11 @@ async function toggleRead(p: Project) {
       </AppButton>
     </header>
     <div
-      v-if="status && (!status.signedIn || !status.srt)"
+      v-if="status && (!status.srt || (!status.opencode.signedIn && !status.claude.signedIn))"
       class="banner"
     >
       <span v-if="!status.srt">The sandbox isn't installed: run <code>make acp</code> (it needs bubblewrap and socat).</span>
-      <span v-else>Coding isn't signed in: run <code>{{ status.signIn }}</code></span>
+      <span v-else>Coding isn't signed in. For coders on OpenCode, run <code>{{ status.opencode.signIn }}</code>; for coders on Claude, run <code>{{ status.claude.signIn }}</code></span>
     </div>
     <div class="page-body">
       <p

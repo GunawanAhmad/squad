@@ -118,10 +118,13 @@ func (sb Sandbox) NewAgent(s AgentSetup) (Agent, error) {
 	return acp.NewTask(cfg)
 }
 
-// Status says whether coding can run: the coding home signed in to OpenCode
-// Go, and srt installed.
+// Status says whether coding can run: srt installed, and each agent's coding
+// home signed in (OpenCode Go; Claude's credentials file).
 func (sb Sandbox) Status(ctx context.Context) StatusInfo {
-	info := StatusInfo{SignIn: "HOME=" + sb.codeHome("opencode") + " opencode auth login (pick OpenCode Go)"}
+	info := StatusInfo{
+		OpenCode: AgentStatus{SignIn: "HOME=" + sb.codeHome("opencode") + " opencode auth login (pick OpenCode Go)"},
+		Claude:   AgentStatus{SignIn: "HOME=" + sb.codeHome("claude") + " claude auth login"},
+	}
 	if _, err := os.Stat(sb.srt()); err == nil {
 		info.Srt = true
 	}
@@ -129,8 +132,11 @@ func (sb Sandbox) Status(ctx context.Context) StatusInfo {
 		cmd := exec.CommandContext(ctx, sb.OpenCode, "auth", "list")
 		cmd.Env = []string{"PATH=" + sb.PathEnv, "HOME=" + sb.codeHome("opencode")}
 		if out, err := cmd.CombinedOutput(); err == nil && strings.Contains(string(out), "OpenCode Go") {
-			info.SignedIn = true
+			info.OpenCode.SignedIn = true
 		}
+	}
+	if _, err := os.Stat(filepath.Join(sb.codeHome("claude"), ".claude", ".credentials.json")); err == nil {
+		info.Claude.SignedIn = true
 	}
 	return info
 }

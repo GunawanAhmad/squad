@@ -198,3 +198,16 @@ func TestSetAutoApprove(t *testing.T) {
 		t.Fatalf("isolated: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestStatusReportsBothAgents(t *testing.T) {
+	a, _, _, _ := apiRig(t)
+	a.Status = func(context.Context) StatusInfo {
+		return StatusInfo{Srt: true, Claude: AgentStatus{SignedIn: true}}
+	}
+	mux := http.NewServeMux()
+	a.Routes(mux)
+	body := call(t, mux, "GET", "/api/coding/status", "").Body.String()
+	if !strings.Contains(body, `"claude":{"signedIn":true`) || !strings.Contains(body, `"opencode":{"signedIn":false`) {
+		t.Fatalf("status: %s", body)
+	}
+}
