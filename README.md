@@ -209,6 +209,44 @@ server decides what is due (a check-in, a reminder, a day to close)
 and records that decision, so a missed poll, a restart, or two open tabs can't
 send a check-in twice. If no tab is open, nothing fires until one is.
 
+### Coding characters
+
+A coder (the marketplace's **Dev**, `"coding": true`, shipped agents only)
+works in a folder you registered on the **Projects** screen. Talk the change
+through in its chat; when you want it made, Dev calls `start_task` and the
+task runs in the same chat, with a card above the messages showing every edit
+and command.
+
+- **Direct mode** (the only mode for now): Dev edits the folder itself. Before
+  and after each turn the app snapshots the folder into a hidden repo of its
+  own (`agent-home/shadow/<project>.git`, never your own `.git`), so each turn
+  has a diff and an **Undo this turn**. Undo shows the files first, never
+  overwrites a file you changed after the agent, and goes newest turn first.
+  A folder doesn't need to be a git repo. Isolated mode (a worktree on its own
+  branch) comes next.
+- **The sandbox:** each open task gets its own `opencode acp` process inside
+  `srt` (Anthropic's sandbox-runtime, bubblewrap on Linux). It can write only
+  the project folder, its own home (`agent-home/opencode-code`) and `/tmp`; it
+  can't read your home folder except the toolchain folders on your `PATH`, and
+  never `~/.ssh`, `~/.config`, `~/.gnupg`, `~/.aws` or credential files; it
+  reaches only `opencode.ai`, the Go/npm/PyPI registries and the app's tool
+  server. In a git folder it can't write `.git`, so you do the commits. The
+  Projects screen shows the read list per project.
+- **Approvals:** edits inside the folder run; every shell command waits on the
+  card for **Approve**, **Allow for this task** (that exact command, this task
+  only) or **Reject**. The app never answers "always", so no rule outlives the
+  task. Stop cancels the turn and any waiting request.
+- **Lifecycle:** the agent stops after 15 minutes idle and resumes its session
+  on your next message (or starts a fresh one seeded with what happened). Dev
+  ends the task with `finish_task`, or you close it. Snapshots are kept 30 days
+  after a project's last task.
+
+Setup: `make acp` (installs srt), `sudo pacman -S bubblewrap socat` (or your
+distribution's packages), then sign the coding home in on its own, ideally
+with a separate key that has a spending cap, since the agent's shell can read
+it: `HOME=agent-home/opencode-code opencode auth login` and pick OpenCode Go.
+The Models screen shows whether it is ready.
+
 ## Run it
 
 Requirements: Go, Node 22 or later (for the Claude adapter), Docker with
@@ -323,6 +361,7 @@ Don't rename an `id` later: its chats and facts stay under the old one.
 |---|---|
 | `main.go` | Composition root: reads env and the shipped agents, wires the packages below, serves the UI. |
 | `agents/` | The shipped agent files (data only): `builtin/` always on, `marketplace/` installable. |
+| `coding/` | What a coder gets: projects, tasks and their engine (turns, approvals, resume, idle stop), the srt policy and sandboxed agent start, shadow snapshots with diff and undo, `start_task`/`finish_task`, and the `/api/coding/` routes. |
 | `daily/` | The daily routine a `"daily": true` agent gets, all in one place: its tools (tasks, activities, reminders, overview, summary, skip, undo), the `<today>` records in its prompt, check-ins and reminder firing, the rolling summary of today's thread, and the Today panel's API. |
 | `server/` | HTTP API handlers (characters, marketplace, conversations, rooms, settings, the poll, memory screen). |
 | `character/` | The `Character` config, validation, the live roster (with marketplace install/uninstall), and each character's memory prompt. |
