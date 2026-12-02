@@ -60,6 +60,36 @@ func writeOpenCodeHome(home string) error {
 	return writeJSON(filepath.Join(dir, "opencode.json"), cfg)
 }
 
+// openCodeCodePermission is a coding agent's rule set, in the form OpenCode
+// 1.19.4 reads (the spike checked it): edits run, shell commands come to the
+// app as permission requests, nothing outside the folder, no web reads of its
+// own (they go through the app's fetch_url).
+var openCodeCodePermission = map[string]string{
+	"edit": "allow", "bash": "ask", "webfetch": "deny", "external_directory": "deny",
+}
+
+// writeOpenCodeCodeHome writes the coding home's opencode.json with the
+// squad-code agent. It never prunes sessions: tasks resume them.
+func writeOpenCodeCodeHome(home string) error {
+	dir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("acp: opencode code home: %w", err)
+	}
+	cfg := map[string]any{
+		"$schema": "https://opencode.ai/config.json",
+		"agent": map[string]any{
+			"squad-code": map[string]any{
+				"mode":        "primary",
+				"description": "A coder in the squad chat app, working in one project folder.",
+				"prompt":      squadAgentPrompt,
+				"permission":  openCodeCodePermission,
+				"tools":       map[string]bool{"websearch": false, "webfetch": false, "task": false, "skill": false},
+			},
+		},
+	}
+	return writeJSON(filepath.Join(dir, "opencode.json"), cfg)
+}
+
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

@@ -94,11 +94,19 @@ type proc struct {
 	dial    Dialer
 	missing string // where to get the agent, for a missing binary
 
+	// permit, when set, answers the agent's permission requests (a coding
+	// task's approvals). Nil keeps the chat rule: squad tools only.
+	permit func(context.Context, sdk.RequestPermissionRequest) sdk.RequestPermissionResponse
+
 	mu    sync.Mutex
 	conn  *sdk.ClientSideConnection
 	kill  func()
 	sinks map[sdk.SessionId]sessionSink
 }
+
+// waiter is a sink whose idle timer pauses while the user answers a
+// permission request: waiting for a person is not the agent going quiet.
+type waiter interface{ waiting(bool) }
 
 func newProc(name string, dial Dialer, missing string) *proc {
 	return &proc{name: name, dial: dial, missing: missing, sinks: map[sdk.SessionId]sessionSink{}}
@@ -208,7 +216,17 @@ func (p *proc) SessionUpdate(_ context.Context, n sdk.SessionNotification) error
 // RequestPermission answers the agent's own prompt. The app's tools are
 // allowed (the real check is the allowlist, D3 and tools.Run in Exec); anything
 // else is refused, so no built-in tool can run behind the app's back.
-func (p *proc) RequestPermission(_ context.Context, req sdk.RequestPermissionRequest) (sdk.RequestPermissionResponse, error) {
+func (p *proc) RequestPermission(ctx context.Context, req sdk.RequestPermissionRequest) (sdk.RequestPermissionResponse, error) {
+	if p.permit != nil {
+		p.mu.Lock()
+		sink := p.sinks[req.SessionId]
+		p.mu.Unlock()
+		if w, ok := sink.(waiter); ok {
+			w.waiting(true)
+			defer w.waiting(false)
+		}
+		return onlyOnce(req, p.permit(ctx, req)), nil
+	}
 	allowed := false
 	if title, ok := req.ToolCall.Title.Value(); ok && strings.Contains(title, "squad") {
 		allowed = true
@@ -230,6 +248,53 @@ func (p *proc) RequestPermission(_ context.Context, req sdk.RequestPermissionReq
 	return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{
 		Cancelled: &sdk.RequestPermissionOutcomeCancelled{Outcome: "cancelled"},
 	}}, nil
+}
+
+// AllowOnce picks the request's allow_once option.
+func AllowOnce(req sdk.RequestPermissionRequest) sdk.RequestPermissionResponse {
+	return pick(req, sdk.PermissionOptionKindAllowOnce)
+}
+
+// RejectOnce picks the request's reject_once option.
+func RejectOnce(req sdk.RequestPermissionRequest) sdk.RequestPermissionResponse {
+	return pick(req, sdk.PermissionOptionKindRejectOnce)
+}
+
+// Cancelled is the answer to a request whose turn was stopped.
+func Cancelled() sdk.RequestPermissionResponse {
+	return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{
+		Cancelled: &sdk.RequestPermissionOutcomeCancelled{Outcome: "cancelled"},
+	}}
+}
+
+func pick(req sdk.RequestPermissionRequest, kind sdk.PermissionOptionKind) sdk.RequestPermissionResponse {
+	for _, opt := range req.Options {
+		if opt.Kind == kind {
+			return sdk.RequestPermissionResponse{Outcome: sdk.RequestPermissionOutcome{
+				Selected: &sdk.RequestPermissionOutcomeSelected{OptionId: opt.OptionId, Outcome: "selected"},
+			}}
+		}
+	}
+	return Cancelled()
+}
+
+// onlyOnce keeps every answer to a single call: an "always" option would let
+// the agent save a rule that outlives the task, so it becomes reject_once.
+func onlyOnce(req sdk.RequestPermissionRequest, resp sdk.RequestPermissionResponse) sdk.RequestPermissionResponse {
+	sel := resp.Outcome.Selected
+	if sel == nil {
+		return resp
+	}
+	for _, opt := range req.Options {
+		if opt.OptionId == sel.OptionId {
+			if opt.Kind == sdk.PermissionOptionKindAllowOnce || opt.Kind == sdk.PermissionOptionKindRejectOnce {
+				return resp
+			}
+			break
+		}
+	}
+	log.Printf("acp: permission answer %q is not a one-time choice; rejecting", sel.OptionId)
+	return RejectOnce(req)
 }
 
 // The agent gets no file system, terminal or elicitation from the app: method

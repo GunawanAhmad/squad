@@ -42,6 +42,9 @@ type fakeAgent struct {
 	nextID  int
 
 	cancelled chan sdk.SessionId
+
+	resumes   []sdk.ResumeSessionRequest
+	resumeErr error
 }
 
 func newFakeAgent(caps sdk.McpCapabilities) *fakeAgent {
@@ -331,8 +334,31 @@ func (a *fakeAgent) ListSessions(context.Context, sdk.ListSessionsRequest) (sdk.
 	return sdk.ListSessionsResponse{}, sdk.NewMethodNotFound(sdk.AgentMethodSessionList)
 }
 
-func (a *fakeAgent) ResumeSession(context.Context, sdk.ResumeSessionRequest) (sdk.ResumeSessionResponse, error) {
-	return sdk.ResumeSessionResponse{}, sdk.NewMethodNotFound(sdk.AgentMethodSessionResume)
+func (a *fakeAgent) ResumeSession(_ context.Context, req sdk.ResumeSessionRequest) (sdk.ResumeSessionResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.resumes = append(a.resumes, req)
+	if a.resumeErr != nil {
+		return sdk.ResumeSessionResponse{}, a.resumeErr
+	}
+	a.byID[req.SessionId] = sdk.NewSessionRequest{Cwd: req.Cwd, McpServers: req.McpServers}
+	return sdk.ResumeSessionResponse{ConfigOptions: a.configOptions}, nil
+}
+
+func (a *fakeAgent) resumesSeen() []sdk.ResumeSessionRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]sdk.ResumeSessionRequest(nil), a.resumes...)
+}
+
+// askWith sends a permission request with these options and returns the
+// client's answer.
+func (a *fakeAgent) askWith(id sdk.SessionId, call sdk.ToolCallUpdate, opts []sdk.PermissionOption) (sdk.RequestPermissionResponse, error) {
+	c := a.agentConn()
+	if c == nil {
+		return sdk.RequestPermissionResponse{}, errors.New("fake: no connection")
+	}
+	return c.RequestPermission(context.Background(), sdk.RequestPermissionRequest{SessionId: id, ToolCall: call, Options: opts})
 }
 
 // testSink records what the proc routes to it.

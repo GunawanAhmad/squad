@@ -703,6 +703,15 @@ func (t *turn) touch() {
 	t.idle.Reset(t.m.cfg.IdleTimeout)
 }
 
+// waiting pauses the idle timer while the user answers a permission request.
+func (t *turn) waiting(on bool) {
+	if on {
+		t.pauseIdle()
+	} else {
+		t.resumeIdle()
+	}
+}
+
 func (t *turn) pauseIdle() {
 	t.idleMu.Lock()
 	defer t.idleMu.Unlock()
