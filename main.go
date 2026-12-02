@@ -158,7 +158,10 @@ func main() {
 	}
 	sandbox := coding.Sandbox{
 		UserHome: userHome, AgentHome: home, OpenCode: opencodeBin,
-		PathEnv: os.Getenv("PATH"), LLMHosts: []string{"opencode.ai"}, Tools: agentSet.Tools,
+		ClaudeACP: filepath.Join(home, "npm", "node_modules", ".bin", "claude-agent-acp"),
+		PathEnv:   os.Getenv("PATH"), Tools: agentSet.Tools,
+		// shortcut: Claude's hosts are provisional until the Claude spike confirms them.
+		LLMHosts: map[string][]string{"opencode": {"opencode.ai"}, "claude": {"api.anthropic.com"}},
 	}
 	codingEngine := &coding.Engine{
 		Store: db, Runner: turns, Tools: toolRegistry, NewAgent: sandbox.NewAgent,
@@ -190,7 +193,9 @@ func main() {
 	api.Routes(mux)
 	(&coding.API{
 		Store: db, Engine: codingEngine, Home: userHome, AgentHome: home,
-		Policy: sandbox.Policy, Status: sandbox.Status,
+		// The read list shows the folder and toolchains; they're the same for both agents.
+		Policy: func(p store.CodeProject) coding.SrtSettings { return sandbox.Policy(p, "opencode") },
+		Status: sandbox.Status,
 	}).Routes(mux)
 	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 

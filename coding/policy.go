@@ -37,6 +37,7 @@ type PolicyInput struct {
 	PathEnv     string   // the user's $PATH
 	Binaries    []string // absolute, symlink-resolved programs the box starts: the agent, node
 	LLMHosts    []string // the agent's model API hosts
+	LockFiles   []string // files the agent reads but must never change (its settings)
 	ToolServer  string   // "localhost:<port>": the app's MCP tool server
 }
 
@@ -104,6 +105,7 @@ func Policy(in PolicyInput) SrtSettings {
 	if in.FolderIsGit {
 		denyWrite = append(denyWrite, filepath.Join(in.Folder, ".git"))
 	}
+	denyWrite = append(denyWrite, in.LockFiles...)
 
 	domains := append(append([]string{}, in.LLMHosts...), Registries...)
 	if in.ToolServer != "" {
