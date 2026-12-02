@@ -49,6 +49,9 @@ func startTaskTool() *tools.Tool {
 			if env.TaskProject == 0 {
 				return text("No project selected: pick one next to the message box."), nil
 			}
+			if env.TaskAgent != "opencode" && env.TaskAgent != "claude" {
+				return text(ErrNoCodingAgent.Error()), nil
+			}
 			mode := env.TaskMode
 			if mode == "" {
 				mode = "direct"

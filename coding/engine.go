@@ -91,6 +91,7 @@ type live struct {
 	used    time.Time
 	cwd     string
 	project int64
+	kind    string             // the agent kind running: "opencode" | "claude"
 	cancel  context.CancelFunc // the running turn; nil between turns
 	turnCtx context.Context
 	emit    func(runner.Event)
@@ -288,12 +289,12 @@ func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project stor
 		e.live = map[int64]*live{}
 	}
 	if l, ok := e.live[task.ID]; ok {
-		if l.agent == nil || !l.agent.Exited() {
+		if l.agent == nil || (!l.agent.Exited() && l.kind == c.Provider) {
 			e.mu.Unlock()
 			return l, nil
 		}
-		// The process died since the last turn: start a new one that resumes
-		// the stored session.
+		// The process died since the last turn, or the coder's model now
+		// belongs to the other agent: start a new one.
 		delete(e.live, task.ID)
 		e.mu.Unlock()
 		_ = l.agent.Close()
@@ -302,7 +303,7 @@ func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project stor
 		}
 		e.mu.Lock()
 	}
-	l := &live{cwd: project.Path, project: project.ID, allowed: map[string]bool{}, pending: map[int64]chan string{}, used: e.now()}
+	l := &live{cwd: project.Path, project: project.ID, kind: c.Provider, allowed: map[string]bool{}, pending: map[int64]chan string{}, used: e.now()}
 	e.live[task.ID] = l
 	e.mu.Unlock()
 
@@ -312,6 +313,13 @@ func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project stor
 			return e.permit(task.ID, req)
 		},
 		OnUpdate: func(n sdk.SessionNotification) { e.onUpdate(task.ID, n) },
+	}
+	// A session belongs to the agent that made it: after a switch, the new
+	// agent starts fresh with a summary of the task.
+	switched := task.Agent != "" && task.Agent != c.Provider
+	if switched {
+		setup.SessionID = ""
+		setup.Seed = e.seed(ctx, task, shadow, turns)
 	}
 	specs := e.Tools.Specs(c.Tools)
 	agent, err := e.NewAgent(setup)
@@ -338,6 +346,10 @@ func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project stor
 		delete(e.live, task.ID)
 		e.mu.Unlock()
 		return nil, err
+	}
+	if switched {
+		e.event(ctx, task.ID, nil, "notice", "", map[string]any{"text": fmt.Sprintf(
+			"Switched to %s: started a fresh session with a summary of the task so far.", agentName(c.Provider))}, emit)
 	}
 	e.mu.Lock()
 	l.agent = agent
@@ -668,4 +680,12 @@ func (e *Engine) Shutdown() {
 	for _, id := range ids {
 		e.stopAgent(id)
 	}
+}
+
+// agentName is an agent kind as the user knows it.
+func agentName(kind string) string {
+	if kind == "claude" {
+		return "Claude"
+	}
+	return "OpenCode"
 }

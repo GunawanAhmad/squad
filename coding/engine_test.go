@@ -868,3 +868,66 @@ func TestAutoApproveRunsCommandsWithoutAsking(t *testing.T) {
 		t.Fatalf("auto mode stored an approval: %+v", list)
 	}
 }
+
+func TestSwitchingAgentStartsFreshSession(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if err := r.db.SetCodeTaskSession(ctx, r.task.ID, "s1", "opencode", "m"); err != nil {
+		t.Fatal(err)
+	}
+	r.char.Provider = "claude"
+	events, err := r.turn(ctx, "go on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := r.agent(0).setup; s.SessionID != "" || s.Seed == "" {
+		t.Fatalf("setup: session %q seed %q", s.SessionID, s.Seed)
+	}
+	var notice string
+	for _, ev := range events {
+		var d struct {
+			Kind    string `json:"kind"`
+			Payload struct {
+				Text string `json:"text"`
+			} `json:"payload"`
+		}
+		if ev.Type == "task" && json.Unmarshal(ev.Data, &d) == nil && d.Kind == "notice" {
+			notice = d.Payload.Text
+		}
+	}
+	if !strings.HasPrefix(notice, "Switched to Claude") {
+		t.Fatalf("notice: %q", notice)
+	}
+}
+
+func TestSameAgentResumes(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if err := r.db.SetCodeTaskSession(ctx, r.task.ID, "s1", "opencode", "m"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.turn(ctx, "go on"); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.agent(0).setup; s.SessionID != "s1" {
+		t.Fatalf("session %q, want s1", s.SessionID)
+	}
+}
+
+func TestSwitchingAgentReplacesLiveAgent(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, err := r.turn(ctx, "start"); err != nil {
+		t.Fatal(err)
+	}
+	r.char.Provider = "claude"
+	if _, err := r.turn(ctx, "go on"); err != nil {
+		t.Fatal(err)
+	}
+	if _, closed := r.agent(0).counts(); closed != 1 {
+		t.Fatalf("the OpenCode agent was not stopped: closed %d", closed)
+	}
+	if s := r.agent(1).setup; s.SessionID != "" || s.Seed == "" {
+		t.Fatalf("setup: session %q seed %q", s.SessionID, s.Seed)
+	}
+}

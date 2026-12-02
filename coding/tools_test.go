@@ -13,7 +13,7 @@ import (
 func toolEnv(db *store.Store, conv string, project int64, mode string) tools.Env {
 	return tools.Env{
 		CharacterID: "dev", ConversationID: conv, DB: db,
-		Allowed: []string{"start_task", "finish_task"}, TaskProject: project, TaskMode: mode,
+		Allowed: []string{"start_task", "finish_task"}, TaskProject: project, TaskMode: mode, TaskAgent: "opencode",
 	}
 }
 
@@ -97,5 +97,18 @@ func TestFinishTaskWithoutTask(t *testing.T) {
 	got := run(t, toolEnv(db, "c1", 0, ""), "finish_task", `{"summary":"x"}`)
 	if got != "There is no open task in this chat." {
 		t.Fatalf("text: %q", got)
+	}
+}
+
+func TestStartTaskNeedsCodingModel(t *testing.T) {
+	db := storetest.New(t)
+	p := project(t, db)
+	env := toolEnv(db, "c1", p.ID, "direct")
+	env.TaskAgent = "openai"
+	if got := run(t, env, "start_task", `{"goal":"x"}`); got != ErrNoCodingAgent.Error() {
+		t.Fatalf("text: %q", got)
+	}
+	if _, err := db.OpenCodeTask(context.Background(), "c1"); err != store.ErrNotFound {
+		t.Fatalf("a task was created: %v", err)
 	}
 }

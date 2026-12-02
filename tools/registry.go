@@ -40,6 +40,9 @@ type Env struct {
 	// message was sent: the project and mode start_task uses. Zero elsewhere.
 	TaskProject int64
 	TaskMode    string
+	// TaskAgent is a coder's provider this turn ("opencode", "claude", ...):
+	// start_task refuses a model no coding agent runs. Empty for non-coders.
+	TaskAgent string
 }
 
 // Result is what a tool returns: text for the model and, for write tools, the

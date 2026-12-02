@@ -347,6 +347,9 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		SourceMessageID: &userMsg.ID, Embedder: r.embedder,
 		TaskProject: req.TaskProject, TaskMode: req.TaskMode,
 	}
+	if req.Character.Coding {
+		env.TaskAgent = req.Character.Provider
+	}
 
 	st := &turnState{convID: conv.ID, runID: runID, env: env, emit: emit}
 	st.usage.InputTokens += gateUsage.InputTokens
