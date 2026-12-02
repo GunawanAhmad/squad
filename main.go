@@ -160,8 +160,9 @@ func main() {
 		UserHome: userHome, AgentHome: home, OpenCode: opencodeBin,
 		ClaudeACP: filepath.Join(home, "npm", "node_modules", ".bin", "claude-agent-acp"),
 		PathEnv:   os.Getenv("PATH"), Tools: agentSet.Tools,
-		// shortcut: Claude's hosts are provisional until the Claude spike confirms them.
-		LLMHosts: map[string][]string{"opencode": {"opencode.ai"}, "claude": {"api.anthropic.com"}},
+		// Claude: the model API, and platform.claude.com where a signed-in
+		// subscription refreshes its token (the Claude spike).
+		LLMHosts: map[string][]string{"opencode": {"opencode.ai"}, "claude": {"api.anthropic.com", "platform.claude.com"}},
 	}
 	codingEngine := &coding.Engine{
 		Store: db, Runner: turns, Tools: toolRegistry, NewAgent: sandbox.NewAgent,
