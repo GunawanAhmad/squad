@@ -699,6 +699,6 @@ async function send(again?: string) {
 <style scoped>
 @reference "../style.css";
 
-.coder-bar { @apply flex flex-wrap items-center gap-2 mx-6 mt-2; }
+.coder-bar { @apply flex flex-wrap items-center gap-2 mt-2 mx-[max(24px,calc((100%-720px)/2))]; }
 .coder-bar .tag { @apply px-2 py-0.5 rounded-full border border-line text-muted text-[12px]; }
 </style>

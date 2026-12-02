@@ -14,6 +14,16 @@ const expanded = reactive<Record<string, boolean>>({});
 const diffs = reactive<Record<number, string | undefined>>({});
 const undo = ref<{ turnId: number; files: (UndoFile & { keep: boolean })[] } | null>(null);
 const deciding = ref(0);
+const showSteps = ref(false);
+
+// The app's own task tools are plumbing, not steps worth showing.
+const steps = computed(() => props.task.tools.filter((t) => !/^squad_(start|finish)_task$/.test(t.title)));
+// A finished task folds to one line; its steps stay a click away.
+const stepsOpen = computed(() => open.value || showSteps.value);
+const doneTurns = computed(() => props.task.turns.filter((t) => t.done));
+
+const verbs: Record<string, string> = { execute: 'Ran', edit: 'Edited', read: 'Read', search: 'Searched', fetch: 'Fetched', delete: 'Deleted', move: 'Moved', think: 'Thought' };
+const verb = (t: ToolItem) => verbs[t.kind] ?? '';
 
 // Turns are undone newest first: only the newest one still applied can go.
 const undoable = computed(() => [...props.task.turns].reverse().find((t) => t.done && !t.undone)?.id ?? 0);
@@ -21,7 +31,12 @@ const undoable = computed(() => [...props.task.turns].reverse().find((t) => t.do
 function label(t: ToolItem): string {
   if (t.kind === 'execute') return t.command || t.title || 'command';
   if (t.kind === 'edit') return t.diffs.map((d) => d.path.split('/').pop()).join(', ') || t.title || 'edit';
-  return t.title || t.kind;
+  return t.title.replace(/^squad_/, '') || t.kind;
+}
+
+function changedText(n: number | undefined): string {
+  if (n === undefined) return '';
+  return n === 0 ? 'No files changed' : n === 1 ? '1 file changed' : `${n} files changed`;
 }
 
 function counts(d: ToolItem['diffs'][number]): string {
@@ -115,13 +130,26 @@ async function close() {
   >
     <header class="task-head">
       <div class="task-title">
-        <strong>Task #{{ task.id }}</strong> {{ task.goal }}
-        <span class="tag">{{ task.mode === 'direct' ? 'Direct' : 'Isolated' }}</span>
         <span
           class="tag"
-          :class="{ live: open && busy }"
-        >{{ open ? (busy ? 'working…' : 'open') : task.status }}</span>
+          :class="{ live: open && busy, ok: task.status === 'done' }"
+        >{{ open ? (busy ? 'Working…' : 'Open') : task.status === 'done' ? '✓ Done' : task.status }}</span>
+        <strong class="task-id">Task #{{ task.id }}</strong>
+        <span
+          class="task-goal"
+          :title="task.goal"
+        >{{ task.goal }}</span>
       </div>
+      <button
+        v-if="!open"
+        type="button"
+        class="link-btn dismiss"
+        aria-label="Dismiss this task"
+        title="Dismiss"
+        @click="emit('closed')"
+      >
+        ✕
+      </button>
       <div
         v-if="open"
         class="task-actions"
@@ -144,7 +172,7 @@ async function close() {
 
     <p
       v-if="task.summary"
-      class="hint"
+      class="hint task-summary"
     >
       {{ task.summary }}
     </p>
@@ -192,12 +220,22 @@ async function close() {
       </div>
     </div>
 
+    <button
+      v-if="!open && steps.length"
+      type="button"
+      class="link-btn steps-toggle"
+      :aria-expanded="showSteps"
+      @click="showSteps = !showSteps"
+    >
+      {{ showSteps ? 'Hide' : 'Show' }} {{ steps.length }} step{{ steps.length === 1 ? '' : 's' }}
+    </button>
+
     <ul
-      v-if="task.tools.length"
+      v-if="stepsOpen && steps.length"
       class="tool-feed"
     >
       <li
-        v-for="t in task.tools"
+        v-for="t in steps"
         :key="t.id"
         :class="['tool-item', t.kind, t.status]"
       >
@@ -208,7 +246,7 @@ async function close() {
           :disabled="!t.diffs.length && !t.output"
           @click="expanded[t.id] = !expanded[t.id]"
         >
-          <span class="tool-kind">{{ t.kind === 'execute' ? '$' : t.kind === 'edit' ? '✎' : '·' }}</span>
+          <span class="tool-kind">{{ verb(t) }}</span>
           <span class="tool-label">{{ label(t) }}</span>
           <span
             v-for="d in t.diffs"
@@ -253,19 +291,20 @@ async function close() {
     </ul>
 
     <ol
-      v-if="task.turns.some((t) => t.done)"
+      v-if="doneTurns.length"
       class="turns"
     >
       <li
-        v-for="(turn, i) in task.turns.filter((t) => t.done)"
+        v-for="(turn, i) in doneTurns"
         :key="turn.id"
       >
-        <span>Turn {{ i + 1 }}<template v-if="turn.changed !== undefined"> · {{ turn.changed }} file(s) changed</template></span>
+        <span>Turn {{ i + 1 }}<template v-if="turn.changed !== undefined"> · {{ changedText(turn.changed) }}</template></span>
         <span
           v-if="turn.undone"
           class="hint"
         >undone</span>
         <button
+          v-if="turn.changed !== 0"
           type="button"
           class="link-btn"
           @click="showDiff(turn.id)"
@@ -273,7 +312,7 @@ async function close() {
           {{ diffs[turn.id] !== undefined ? 'Hide diff' : 'Diff' }}
         </button>
         <button
-          v-if="turn.id === undoable"
+          v-if="turn.id === undoable && turn.changed !== 0"
           type="button"
           class="link-btn"
           :disabled="busy"
@@ -327,19 +366,25 @@ async function close() {
 <style scoped>
 @reference "../style.css";
 
-.task-card { @apply flex flex-col gap-2 max-h-[45vh] overflow-y-auto mx-6 mt-3 p-3 border border-line rounded-lg bg-surface text-[13.5px]; }
-.task-head { @apply flex flex-wrap items-center justify-between gap-2; }
-.task-title { @apply flex flex-wrap items-center gap-2 min-w-0; }
+.task-card { @apply flex flex-col gap-2 max-h-[45vh] overflow-y-auto mt-3 mx-[max(24px,calc((100%-720px)/2))] p-3 border border-line rounded-lg bg-surface text-[13.5px]; }
+.task-head { @apply flex items-center justify-between gap-2; }
+.task-title { @apply flex items-center gap-2 min-w-0; }
+.task-id { @apply shrink-0; }
+.task-goal { @apply truncate; }
+.task-summary { @apply m-0 line-clamp-2; }
+.dismiss { @apply shrink-0 px-1 text-muted; }
+.steps-toggle { @apply self-start; }
 .task-actions, .approval-actions { @apply flex flex-wrap gap-2; }
-.tag { @apply px-1.5 rounded-full border border-line text-muted text-[11px]; }
+.tag { @apply shrink-0 px-1.5 rounded-full border border-line text-muted text-[11px]; }
 .tag.live { @apply border-accent text-accent; }
+.tag.ok { @apply text-text; }
 .approval { @apply flex flex-col gap-1.5 p-2.5 border border-accent rounded-md bg-accent/10; }
 .approval-what { @apply break-all; }
 .tool-feed, .turns { @apply flex flex-col gap-0.5 m-0 p-0 list-none; }
 .tool-line { @apply flex w-full items-center gap-2 px-1.5 py-1 border-0 rounded-sm bg-transparent text-left text-text cursor-pointer; }
 .tool-line:disabled { @apply cursor-default; }
 .tool-line:not(:disabled):hover { @apply bg-hover; }
-.tool-kind { @apply w-4 text-muted text-center; }
+.tool-kind { @apply w-16 shrink-0 text-muted text-[12px]; }
 .tool-label { @apply truncate; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 .tool-item.failed .tool-label { @apply text-danger; }
 .diff, .output { @apply ml-6; }
