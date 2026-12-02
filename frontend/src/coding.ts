@@ -22,6 +22,9 @@ export interface TurnInfo { id: number; done: boolean; undone: boolean; changed?
 export interface TaskState {
   id: number; goal: string; mode: string; projectId: number; status: string; summary: string;
   tools: ToolItem[]; approvals: PendingApproval[]; turns: TurnInfo[]; notices: string[];
+  // A turn is running on the server (it outlives the chat's stream), and when
+  // it last did anything (ms; 0 when unknown).
+  running: boolean; activeAt: number;
 }
 
 export const listProjects = () => api<Project[]>('/api/coding/projects');
@@ -54,12 +57,22 @@ interface OpenTaskResponse {
   events: RawEvent[];
   approvals: { id: number; toolCallId: string; request: Record<string, unknown> }[];
   turns: TurnInfo[];
+  running: boolean; activeAt?: string;
 }
 
 export async function openTask(conversationId: string): Promise<TaskState | null> {
   const res = await api<OpenTaskResponse | undefined>(`/api/coding/tasks/open?conversation=${encodeURIComponent(conversationId)}`);
-  if (!res) return null;
-  const state: TaskState = reactive({ ...res.task, tools: [], approvals: [], turns: res.turns, notices: [] });
+  return res ? taskState(res) : null;
+}
+
+// getTask is one task in any state: a reopened chat follows a running turn with it.
+export const getTask = async (id: number) => taskState(await api<OpenTaskResponse>(`/api/coding/tasks/${id}`));
+
+function taskState(res: OpenTaskResponse): TaskState {
+  const state: TaskState = reactive({
+    ...res.task, tools: [], approvals: [], turns: res.turns, notices: [],
+    running: res.running, activeAt: res.activeAt ? Date.parse(res.activeAt) : 0,
+  });
   for (const e of res.events) applyEvent(state, e, false);
   state.approvals = res.approvals.map((a) => approvalFrom(a.id, a.toolCallId, a.request));
   return state;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { closeTask, decide, stopTask, turnDiff, undoPreview, undoTurn, type TaskState, type ToolItem, type UndoFile } from '../coding';
 import { ask, errorToast, toast } from '../ui';
 import AppButton from './AppButton.vue';
@@ -22,6 +22,22 @@ const steps = computed(() => props.task.tools.filter((t) => !/^squad(_|: )(start
 // A finished task folds to one line; its steps stay a click away.
 const stepsOpen = computed(() => open.value || showSteps.value);
 const doneTurns = computed(() => props.task.turns.filter((t) => t.done));
+
+// How long a working agent has been quiet, so a slow step reads apart from a
+// hang. Hidden for the first seconds and while it waits on an approval.
+const now = ref(Date.now());
+let tick = 0;
+watch(() => open.value && props.busy, (on) => {
+  clearInterval(tick);
+  if (on) tick = window.setInterval(() => { now.value = Date.now(); }, 1000);
+}, { immediate: true });
+onUnmounted(() => clearInterval(tick));
+const quiet = computed(() => {
+  if (!open.value || !props.busy || !props.task.activeAt || props.task.approvals.length) return '';
+  const s = Math.floor((now.value - props.task.activeAt) / 1000);
+  if (s < 5) return '';
+  return `active ${s < 60 ? `${s}s` : `${Math.floor(s / 60)}m`} ago`;
+});
 
 const verbs: Record<string, string> = { execute: 'Ran', edit: 'Edited', read: 'Read', search: 'Searched', fetch: 'Fetched', delete: 'Deleted', move: 'Moved', think: 'Thought' };
 const verb = (t: ToolItem) => verbs[t.kind] ?? '';
@@ -135,6 +151,10 @@ async function close() {
           class="tag"
           :class="{ live: open && busy, ok: task.status === 'done' }"
         >{{ open ? (busy ? 'Working…' : 'Open') : task.status === 'done' ? '✓ Done' : task.status }}</span>
+        <span
+          v-if="quiet"
+          class="task-quiet"
+        >{{ quiet }}</span>
         <strong class="task-id">Task #{{ task.id }}</strong>
         <span
           class="task-goal"
@@ -379,6 +399,7 @@ async function close() {
 .tag { @apply shrink-0 px-1.5 rounded-full border border-line text-muted text-[11px]; }
 .tag.live { @apply border-accent text-accent; }
 .tag.ok { @apply text-text; }
+.task-quiet { @apply shrink-0 text-xs text-muted tabular-nums; }
 .approval { @apply flex flex-col gap-1.5 p-2.5 border border-accent rounded-md bg-accent/10; }
 .approval-what { @apply break-all; }
 .tool-feed, .turns { @apply flex flex-col gap-0.5 m-0 p-0 list-none; }

@@ -69,6 +69,9 @@ type Engine struct {
 	mu    sync.Mutex
 	live  map[int64]*live
 	turns map[int64]*sync.Mutex // one turn per task at a time
+	// active holds the tasks with a turn running, and when each last did
+	// anything: the card shows it once the chat's stream is gone.
+	active map[int64]time.Time
 }
 
 // turnLock is the task's turn lock: a second tab's message waits for the
@@ -161,8 +164,8 @@ func (e *Engine) closeCutTurns(ctx context.Context, t store.CodeTask) error {
 }
 
 // Turn runs one turn of an open task: snapshot, the agent's turn through the
-// runner, snapshot again. A cancelled context (Stop, or the browser going
-// away) stops the turn and leaves the task open.
+// runner, snapshot again. A cancelled context (Stop) stops the turn and
+// leaves the task open; the server's context outlives the browser.
 func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error) {
 	lock := e.turnLock(task.ID)
 	lock.Lock()
@@ -175,7 +178,16 @@ func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Charact
 	} else {
 		task = now
 	}
-	safeEmit, closeEmit := turnEmitter(emit)
+	e.touch(task.ID)
+	defer func() {
+		e.mu.Lock()
+		delete(e.active, task.ID)
+		e.mu.Unlock()
+	}()
+	safeEmit, closeEmit := turnEmitter(func(ev runner.Event) {
+		e.touch(task.ID)
+		emit(ev)
+	})
 	defer closeEmit()
 
 	project, err := e.Store.GetCodeProject(ctx, task.ProjectID)
@@ -255,6 +267,24 @@ func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Charact
 		e.event(sctx, task.ID, nil, "task_end", "", map[string]any{"status": now.Status, "summary": now.Summary}, safeEmit)
 	}
 	return res, turnErr
+}
+
+// Running reports whether a turn of the task is running, and when it last
+// did anything.
+func (e *Engine) Running(taskID int64) (time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	at, ok := e.active[taskID]
+	return at, ok
+}
+
+func (e *Engine) touch(taskID int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active == nil {
+		e.active = map[int64]time.Time{}
+	}
+	e.active[taskID] = e.now()
 }
 
 // turnEmitter serializes a turn's writes to its stream (the runner, the ACP

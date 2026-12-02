@@ -14,7 +14,7 @@ import AppSelect from './AppSelect.vue';
 import AppIcon from './AppIcon.vue';
 import TodayPanel from './TodayPanel.vue';
 import TaskCard from './TaskCard.vue';
-import { applyEvent, listProjects, openTask, setAutoApprove, type Project, type TaskState } from '../coding';
+import { applyEvent, getTask, listProjects, openTask, setAutoApprove, stopTask, type Project, type TaskState } from '../coding';
 import type { Character, Conversation, LegacyChat, Message, ModelsInfo, PortraitState, StoredMessage } from '../types';
 
 // conversation is the thread the URL asks for; the one actually open goes back up as `conversation`.
@@ -88,6 +88,32 @@ async function loadProjects() {
 
 async function loadTask() {
   task.value = conversationId.value ? await openTask(conversationId.value) : null;
+  followTask();
+}
+
+// working: a reply is streaming, or the task's turn runs on without this
+// chat's stream (the chat was left or reloaded mid-turn).
+const working = computed(() => busy.value || !!task.value?.running);
+
+// followTask polls a turn that runs without this chat's stream until it ends,
+// then loads the reply it wrote.
+let follow = 0;
+function followTask() {
+  clearTimeout(follow);
+  const t = task.value;
+  if (!t?.running || busy.value) return;
+  const cid = conversationId.value;
+  follow = window.setTimeout(async () => {
+    try {
+      const now = await getTask(t.id);
+      if (task.value?.id !== t.id || conversationId.value !== cid || busy.value) return;
+      task.value = now;
+      if (!now.running) await openConversationByID(cid);
+    } catch {
+      // the app restarting: try again on the next tick
+    }
+    followTask();
+  }, 2000);
 }
 
 // Daily loop state (assistant only). Trigger messages never reach the UI.
@@ -173,7 +199,8 @@ watch(conversationId, () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
   if (isAssistant) daily.viewing = false;
-  controller?.abort(); // leaving mid-reply cancels it
+  controller?.abort(); // leaving mid-reply ends the stream; a task's turn runs on
+  clearTimeout(follow);
 });
 
 // The assistant's thread follows the global poll: a new day, a check-in.
@@ -423,13 +450,16 @@ function onEnter(e: KeyboardEvent) {
 }
 
 function stop() {
+  // A task's turn runs on the server: aborting the stream alone won't stop it.
+  const t = task.value;
+  if (t?.status === 'open' && working.value) void stopTask(t.id).catch(errorToast);
   controller?.abort();
 }
 
 // retry drops the failed turn (its bubble and the error) and sends it again.
 function retry(i: number) {
   const text = messages.value[i]?.retry;
-  if (!text || busy.value) return;
+  if (!text || working.value) return;
   const before = messages.value[i - 1];
   const dropUser = before?.role === 'user' && before.content === text;
   messages.value.splice(dropUser ? i - 1 : i, dropUser ? 2 : 1);
@@ -438,7 +468,7 @@ function retry(i: number) {
 
 async function send(again?: string) {
   const text = (again ?? input.value).trim();
-  if (!text || busy.value || !canSend.value) return;
+  if (!text || working.value || !canSend.value) return;
   if (again === undefined) {
     input.value = '';
     if (inputEl.value) inputEl.value.style.height = '';
@@ -471,6 +501,7 @@ async function send(again?: string) {
     if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
 
     for await (const e of readNDJSON(res)) {
+      if (task.value) task.value.activeAt = Date.now();
       if (e.type === 'text') reply.content += e.delta;
       else if (e.type === 'tool') reply.tools!.push({ name: e.name, args: e.args, id: e.id });
       else if (e.type === 'task') {
@@ -481,6 +512,7 @@ async function send(again?: string) {
         lastId.value = Math.max(lastId.value, e.assistantMessageId ?? 0);
         if (e.taskId) {
           const ended = task.value;
+          if (ended) ended.running = false; // the turn ended before its done
           task.value = (await openTask(conversationId.value)) ?? ended; // keep a finished task's card until the next message
         }
       }
@@ -496,6 +528,7 @@ async function send(again?: string) {
       if (!reply.content && !reply.tools && !reply.stopped) list.splice(list.indexOf(reply), 1);
       if (failed) list.push({ role: 'error', content: failed, retry: text });
       busy.value = false;
+      followTask(); // a turn this stream lost (Stop, an error) is followed to its end
     }
     if (isAssistant) void panel.value?.refresh();
   }
@@ -635,7 +668,7 @@ async function send(again?: string) {
       <TaskCard
         v-if="task"
         :task="task"
-        :busy="busy"
+        :busy="working"
         @closed="task = null"
         @decided="(aid) => { if (task) task.approvals = task.approvals.filter((a) => a.id !== aid) }"
         @undone="(tid) => { const t = task?.turns.find((x) => x.id === tid); if (t) t.undone = true }"
@@ -692,7 +725,7 @@ async function send(again?: string) {
           @keydown.enter="onEnter"
         />
         <AppButton
-          v-if="busy"
+          v-if="working"
           type="button"
           class="icon"
           aria-label="Stop the reply"

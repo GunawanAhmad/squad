@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"squad/character"
 	"squad/llm"
@@ -25,6 +27,11 @@ type fakeCoder struct {
 	inputs   []string
 	roles    []string
 	project  int64
+	// hold, when set, makes Turn wait for it after its first event; the
+	// turn's context goes to started.
+	hold    chan struct{}
+	started chan context.Context
+	ended   chan error
 }
 
 func (f *fakeCoder) OpenTask(_ context.Context, _ string) (store.CodeTask, bool, error) {
@@ -47,11 +54,18 @@ func (f *fakeCoder) Project(_ context.Context, id int64) (store.CodeProject, err
 	return store.CodeProject{ID: 3, Name: "guna", Path: "/home/u/code/guna", IsGit: true}, nil
 }
 
-func (f *fakeCoder) Turn(_ context.Context, task store.CodeTask, _ runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error) {
+func (f *fakeCoder) Turn(ctx context.Context, task store.CodeTask, _ runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error) {
 	f.mu.Lock()
 	f.inputs = append(f.inputs, input)
 	f.roles = append(f.roles, role)
 	f.mu.Unlock()
+	if f.hold != nil {
+		emit(runner.Event{Type: "text", Delta: "working"})
+		f.started <- ctx
+		<-f.hold
+		emit(runner.Event{Type: "text", Delta: "after the browser left"})
+		f.ended <- ctx.Err()
+	}
 	emit(runner.Event{Type: "task", Data: json.RawMessage(`{"kind":"turn_done"}`)})
 	return runner.Result{}, nil
 }
@@ -150,5 +164,43 @@ func TestCharactersExposeCoding(t *testing.T) {
 		if c["id"] == "dev" && c["coding"] != true {
 			t.Fatalf("dev: %v", c)
 		}
+	}
+}
+
+// Leaving the chat (or reloading) must not stop a task turn: the browser
+// going away only ends the stream; Stop is the task's own endpoint.
+func TestTaskTurnOutlivesTheRequest(t *testing.T) {
+	coder := &fakeCoder{
+		open: &store.CodeTask{ID: 5, Goal: "fix it", Status: "open"},
+		hold: make(chan struct{}), started: make(chan context.Context, 1), ended: make(chan error, 1),
+	}
+	s, _ := coderServer(t, coder)
+	h := s.handler()
+	id := createConversation(t, h, "dev")
+
+	ctx, leave := context.WithCancel(context.Background())
+	r := httptest.NewRequestWithContext(ctx, "POST", "/api/conversations/"+id+"/messages", strings.NewReader(`{"content":"also add a test"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	served := make(chan struct{})
+	go func() { h.ServeHTTP(w, r); close(served) }()
+
+	turnCtx := <-coder.started
+	leave()
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler kept the request open after the browser left")
+	}
+	if err := turnCtx.Err(); err != nil {
+		t.Fatalf("the turn was cancelled with the request: %v", err)
+	}
+	body := w.Body.String() // the stream is finished: later events must not reach it
+	close(coder.hold)
+	if err := <-coder.ended; err != nil {
+		t.Fatalf("the turn's context ended: %v", err)
+	}
+	if w.Body.String() != body {
+		t.Fatalf("an event reached the finished stream: %q", w.Body.String())
 	}
 }

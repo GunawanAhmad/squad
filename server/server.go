@@ -13,6 +13,7 @@ import (
 	"squad/daily"
 	"squad/httpx"
 	"strings"
+	"sync"
 	"time"
 
 	"squad/character"
@@ -379,19 +380,59 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 // codingTurn runs one task turn on the stream and ends it like a chat turn.
+// The turn doesn't belong to the request: leaving the chat or reloading only
+// ends the stream, the turn runs on (Stop is the task's own endpoint) and the
+// card catches up from the task's stored events.
 func (s *Server) codingTurn(w http.ResponseWriter, r *http.Request, stream *ndjsonStream, task store.CodeTask, c runner.Character, input, role string) {
-	res, err := s.coding.Turn(r.Context(), task, c, input, role, stream.event)
-	if err != nil {
-		if r.Context().Err() == nil {
-			log.Printf("task %d: %v", task.ID, err)
-			stream.send(runner.Event{Type: "error", Message: err.Error()})
-		}
-		return
+	relay := &relay{to: stream.event}
+	type result struct {
+		res runner.Result
+		err error
 	}
-	stream.send(map[string]any{
-		"type": "done", "runId": res.RunID, "taskId": task.ID,
-		"userMessageId": res.UserMessageID, "assistantMessageId": res.AssistantMessageID,
-	})
+	done := make(chan result, 1)
+	go func() {
+		res, err := s.coding.Turn(context.WithoutCancel(r.Context()), task, c, input, role, relay.send)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("task %d: %v", task.ID, err)
+		}
+		done <- result{res, err}
+	}()
+	select {
+	case out := <-done:
+		if out.err != nil {
+			if !errors.Is(out.err, context.Canceled) {
+				stream.send(runner.Event{Type: "error", Message: out.err.Error()})
+			}
+			return
+		}
+		stream.send(map[string]any{
+			"type": "done", "runId": out.res.RunID, "taskId": task.ID,
+			"userMessageId": out.res.UserMessageID, "assistantMessageId": out.res.AssistantMessageID,
+		})
+	case <-r.Context().Done():
+		relay.detach()
+	}
+}
+
+// relay forwards a turn's events to its stream until the stream goes away.
+type relay struct {
+	mu sync.Mutex
+	to func(runner.Event)
+}
+
+func (r *relay) send(e runner.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.to != nil {
+		r.to(e)
+	}
+}
+
+// detach waits out a write in progress: the handler may return after it.
+func (r *relay) detach() {
+	r.mu.Lock()
+	r.to = nil
+	r.mu.Unlock()
 }
 
 type importMessage struct {

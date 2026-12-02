@@ -162,6 +162,31 @@ func TestOpenTaskForConversation(t *testing.T) {
 	}
 }
 
+// A chat that reopens mid-turn follows the task by id: running while the turn
+// runs, then the finished task with its end.
+func TestTaskByIDReportsRunning(t *testing.T) {
+	_, _, h, r := apiRig(t)
+	path := "/api/coding/tasks/" + itoa(r.task.ID)
+	r.e.touch(r.task.ID)
+	w := call(t, h, "GET", path, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"running":true`) || !strings.Contains(w.Body.String(), `"activeAt":"`) {
+		t.Fatalf("running task: %d %s", w.Code, w.Body)
+	}
+	r.e.mu.Lock()
+	delete(r.e.active, r.task.ID)
+	r.e.mu.Unlock()
+	if err := r.e.CloseTask(context.Background(), r.task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	w = call(t, h, "GET", path, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"running":false`) || !strings.Contains(w.Body.String(), `"status":"done"`) {
+		t.Fatalf("finished task: %d %s", w.Code, w.Body)
+	}
+	if w := call(t, h, "GET", "/api/coding/tasks/99999", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown task: %d %s", w.Code, w.Body)
+	}
+}
+
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 func TestAddProjectRejectsFolderContainingAgentHome(t *testing.T) {

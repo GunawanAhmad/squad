@@ -418,12 +418,14 @@ func TestStopCancelsPending(t *testing.T) {
 			return llm.Response{}, ctx.Err()
 		}}
 	}
-	go func() { _, _ = r.turn(context.Background(), "go") }()
+	ended := make(chan struct{})
+	go func() { _, _ = r.turn(context.Background(), "go"); close(ended) }()
 	a := r.waitPending()
 	r.e.Stop(r.task.ID)
 	if resp := <-answered; resp.Outcome.Cancelled == nil {
 		t.Fatalf("answer: %+v, want cancelled", resp.Outcome)
 	}
+	<-ended // the turn's last snapshot writes into the test's temp dir
 	if got := approvalStatus(t, r.db, a.ID); got.Status != "cancelled" {
 		t.Fatalf("approval: %+v", got)
 	}
@@ -929,5 +931,39 @@ func TestSwitchingAgentReplacesLiveAgent(t *testing.T) {
 	}
 	if s := r.agent(1).setup; s.SessionID != "" || s.Seed == "" {
 		t.Fatalf("setup: session %q seed %q", s.SessionID, s.Seed)
+	}
+}
+
+// The card reads Running to show a turn that outlived its chat stream, and
+// how long the agent has been quiet.
+func TestRunningTracksActivity(t *testing.T) {
+	r := newRig(t)
+	var during, later time.Time
+	var running bool
+	r.next = func(AgentSetup) *fakeAgent {
+		return &fakeAgent{stream: func(_ context.Context, fa *fakeAgent, _ llm.Request) (llm.Response, error) {
+			during, running = r.e.Running(r.task.ID)
+			time.Sleep(5 * time.Millisecond)
+			fa.setup.OnUpdate(sdk.SessionNotification{Update: sdk.SessionUpdate{ToolCall: &sdk.SessionUpdateToolCall{
+				ToolCallId: "t1", Title: "ls", Kind: sdk.ToolKindExecute, Status: sdk.ToolCallStatusPending,
+			}}})
+			later, _ = r.e.Running(r.task.ID)
+			return llm.Response{Text: "ok"}, nil
+		}}
+	}
+	if _, running := r.e.Running(r.task.ID); running {
+		t.Fatal("running before any turn")
+	}
+	if _, err := r.turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if !running || during.IsZero() {
+		t.Fatalf("during the turn: running %v at %v", running, during)
+	}
+	if !later.After(during) {
+		t.Fatalf("a tool call didn't count as activity: %v then %v", during, later)
+	}
+	if _, running := r.e.Running(r.task.ID); running {
+		t.Fatal("still running after the turn")
 	}
 }

@@ -47,6 +47,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/coding/projects/{id}/policy", a.handlePolicy)
 	mux.HandleFunc("GET /api/coding/dirs", a.handleDirs)
 	mux.HandleFunc("GET /api/coding/tasks/open", a.handleOpenTask)
+	mux.HandleFunc("GET /api/coding/tasks/{id}", a.handleTask)
 	mux.HandleFunc("POST /api/coding/tasks/{id}/stop", a.handleStop)
 	mux.HandleFunc("POST /api/coding/tasks/{id}/close", a.handleClose)
 	mux.HandleFunc("POST /api/coding/approvals/{id}", a.handleDecide)
@@ -285,6 +286,31 @@ func (a *API) handleOpenTask(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, "open task", err)
 		return
 	}
+	a.writeTask(w, r, task)
+}
+
+// handleTask is one task in any state: a chat that reopened mid-turn follows
+// it until the turn ends.
+func (a *API) handleTask(w http.ResponseWriter, r *http.Request) {
+	id, ok := httpx.PathInt(w, r)
+	if !ok {
+		return
+	}
+	task, err := a.Store.GetCodeTask(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "no such task", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		httpx.ServerError(w, "task", err)
+		return
+	}
+	a.writeTask(w, r, task)
+}
+
+// writeTask is the task with its feed, pending approvals and turns, and
+// whether a turn is running (with when it last did anything).
+func (a *API) writeTask(w http.ResponseWriter, r *http.Request, task store.CodeTask) {
 	events, err := a.Store.CodeEvents(r.Context(), task.ID)
 	if err != nil {
 		httpx.ServerError(w, "task events", err)
@@ -312,7 +338,11 @@ func (a *API) handleOpenTask(w http.ResponseWriter, r *http.Request) {
 	for _, x := range turns {
 		tu = append(tu, map[string]any{"id": x.ID, "done": x.AfterCommit != "", "undone": x.UndoneAt != nil})
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"task": taskJSON(task), "events": ev, "approvals": ap, "turns": tu})
+	out := map[string]any{"task": taskJSON(task), "events": ev, "approvals": ap, "turns": tu, "running": false}
+	if at, ok := a.Engine.Running(task.ID); ok {
+		out["running"], out["activeAt"] = true, at
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (a *API) handleStop(w http.ResponseWriter, r *http.Request) {
