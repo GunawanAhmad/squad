@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path"
 	"path/filepath"
@@ -104,15 +105,6 @@ func main() {
 		log.Printf("OPENCODE_API_KEY is no longer used: run HOME=%s opencode auth login and pick OpenCode Go",
 			filepath.Join(home, "opencode"))
 	}
-	// The agents are children of this process, each in its own process group,
-	// so `dev` and Ctrl+C do not reach them: stop them here.
-	stopping := make(chan os.Signal, 1)
-	signal.Notify(stopping, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-stopping
-		_ = agentSet.Close()
-		os.Exit(0)
-	}()
 
 	backup := backup.New(backup.Dir)
 	turns := runner.New(runner.Config{
@@ -151,8 +143,54 @@ func main() {
 	}
 	engine := &daily.Engine{Store: db, Runner: turns, Now: runner.Now, Setting: settings, Daily: dailyAgent}
 
+	// Coding tasks: each open task gets its own OpenCode process inside srt,
+	// in agent-home/opencode-code, sessions resumed across turns.
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	opencodeBin := ""
+	if p, err := exec.LookPath("opencode"); err == nil {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			opencodeBin = real
+		}
+	}
+	sandbox := coding.Sandbox{
+		UserHome: userHome, AgentHome: home, OpenCode: opencodeBin,
+		PathEnv: os.Getenv("PATH"), LLMHosts: []string{"opencode.ai"}, Tools: agentSet.Tools,
+	}
+	codingEngine := &coding.Engine{
+		Store: db, Runner: turns, Tools: toolRegistry, NewAgent: sandbox.NewAgent,
+		ShadowDir: filepath.Join(home, "shadow"), IdleStop: 15 * time.Minute,
+	}
+	if err := codingEngine.Recover(context.Background()); err != nil {
+		log.Printf("coding: recovering open tasks: %v", err)
+	}
+	go func() {
+		for now := range time.Tick(time.Minute) {
+			codingEngine.Reap(now)
+		}
+	}()
+
+	// The agents are children of this process, each in its own process group,
+	// so `dev` and Ctrl+C do not reach them: stop them here.
+	stopping := make(chan os.Signal, 1)
+	signal.Notify(stopping, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-stopping
+		codingEngine.Shutdown()
+		_ = agentSet.Close()
+		os.Exit(0)
+	}()
+
 	mux := http.NewServeMux()
-	server.New(chars, db, turns, engine, closer, agentSet.Catalog).Routes(mux)
+	api := server.New(chars, db, turns, engine, closer, agentSet.Catalog)
+	api.SetCoding(codingEngine)
+	api.Routes(mux)
+	(&coding.API{
+		Store: db, Engine: codingEngine, Home: userHome, AgentHome: home,
+		Policy: sandbox.Policy, Status: sandbox.Status,
+	}).Routes(mux)
 	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 
 	if os.Getenv("DEV") != "" {

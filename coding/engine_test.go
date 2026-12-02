@@ -637,3 +637,26 @@ func TestUndoPreviewMarksAgentFiles(t *testing.T) {
 		t.Fatalf("preview = %+v, want %+v", files, want)
 	}
 }
+
+func TestEngineOpenTask(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	task, open, err := r.e.OpenTask(ctx, "c1")
+	if err != nil || !open || task.ID != r.task.ID {
+		t.Fatalf("open task: %v %v %+v", err, open, task)
+	}
+	if _, open, err := r.e.OpenTask(ctx, "other"); err != nil || open {
+		t.Fatalf("other chat: %v %v", err, open)
+	}
+}
+
+func TestShutdownClosesAgents(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Shutdown()
+	if _, closed := r.agent(0).counts(); closed != 1 {
+		t.Fatal("agent left running at shutdown")
+	}
+}

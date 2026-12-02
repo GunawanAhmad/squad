@@ -541,3 +541,26 @@ func (e *Engine) Undo(ctx context.Context, turnID int64, paths []string) (UndoRe
 	}
 	return res, e.Store.MarkCodeTurnUndone(ctx, turn.ID)
 }
+
+// OpenTask is the chat's open task, if it has one.
+func (e *Engine) OpenTask(ctx context.Context, conversationID string) (store.CodeTask, bool, error) {
+	t, err := e.Store.OpenCodeTask(ctx, conversationID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.CodeTask{}, false, nil
+	}
+	return t, err == nil, err
+}
+
+// Shutdown stops every agent process when the app exits. Their sessions stay
+// stored, so the tasks resume on the next message.
+func (e *Engine) Shutdown() {
+	e.mu.Lock()
+	ids := make([]int64, 0, len(e.live))
+	for id := range e.live {
+		ids = append(ids, id)
+	}
+	e.mu.Unlock()
+	for _, id := range ids {
+		e.stopAgent(id)
+	}
+}

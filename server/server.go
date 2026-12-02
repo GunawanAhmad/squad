@@ -54,7 +54,17 @@ type Server struct {
 	closer    *runner.Closer   // the day close for every character; nil in tests that do not poll
 	catalog   *acp.Catalog     // detected models; nil in tests that never touch them
 	now       func() time.Time // injectable clock for tests
+	coding    Coder            // coding tasks; nil when no coder can work
 }
+
+// Coder runs coding tasks: a coder's chat goes to its open task.
+type Coder interface {
+	OpenTask(ctx context.Context, conversationID string) (store.CodeTask, bool, error)
+	Turn(ctx context.Context, task store.CodeTask, c runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error)
+}
+
+// SetCoding wires the coding engine.
+func (s *Server) SetCoding(c Coder) { s.coding = c }
 
 // New serves the API for chars, backed by db. engine and closer drive the
 // poll (/api/assistant/due); either may be nil when nothing polls.
@@ -168,7 +178,7 @@ func (s *Server) publicCharacter(c character.Character, available []string, defa
 		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model),
 		"effectiveModel": character.Choice(provider, model),
 		"discretion":     character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
-		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily,
+		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily, "coding": c.Coding,
 	}
 }
 
@@ -269,6 +279,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 type postMessageRequest struct {
 	Content string `json:"content"`
 	Model   string `json:"model"`
+	// ProjectID and Mode are a coder composer's project and mode.
+	ProjectID int64  `json:"projectId"`
+	Mode      string `json:"mode"`
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
@@ -316,12 +329,38 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stream := newStream(w)
-	res, err := s.runner.Turn(r.Context(), runner.TurnRequest{
+	char := character.ToAssistant(c, provider, model)
+	coder := c.Coding && s.coding != nil
+	if coder {
+		// A coder with an open task: the message is the task's next turn.
+		task, open, err := s.coding.OpenTask(r.Context(), conv.ID)
+		if err != nil {
+			serverError(w, "open task", err)
+			return
+		}
+		if open {
+			s.codingTurn(w, r, stream, task, char, req.Content, "user")
+			return
+		}
+	}
+	turnReq := runner.TurnRequest{
 		ConversationID: conv.ID,
-		Character:      character.ToAssistant(c, provider, model),
+		Character:      char,
 		Input:          req.Content,
 		Model:          model,
-	}, stream.event)
+	}
+	if coder {
+		turnReq.TaskProject, turnReq.TaskMode = req.ProjectID, req.Mode
+	}
+	res, err := s.runner.Turn(r.Context(), turnReq, stream.event)
+	if err == nil && coder {
+		// start_task opened a task during the chat turn: it starts now, in the
+		// same stream. The user's words are already in the history.
+		if task, open, oerr := s.coding.OpenTask(r.Context(), conv.ID); oerr == nil && open {
+			s.codingTurn(w, r, stream, task, char, fmt.Sprintf("Begin task #%d: %s", task.ID, task.Goal), "trigger")
+			return
+		}
+	}
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("chat %s: %v", conv.ID, err)
@@ -331,6 +370,22 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	stream.send(map[string]any{
 		"type": "done", "runId": res.RunID,
+		"userMessageId": res.UserMessageID, "assistantMessageId": res.AssistantMessageID,
+	})
+}
+
+// codingTurn runs one task turn on the stream and ends it like a chat turn.
+func (s *Server) codingTurn(w http.ResponseWriter, r *http.Request, stream *ndjsonStream, task store.CodeTask, c runner.Character, input, role string) {
+	res, err := s.coding.Turn(r.Context(), task, c, input, role, stream.event)
+	if err != nil {
+		if r.Context().Err() == nil {
+			log.Printf("task %d: %v", task.ID, err)
+			stream.send(runner.Event{Type: "error", Message: err.Error()})
+		}
+		return
+	}
+	stream.send(map[string]any{
+		"type": "done", "runId": res.RunID, "taskId": task.ID,
 		"userMessageId": res.UserMessageID, "assistantMessageId": res.AssistantMessageID,
 	})
 }
