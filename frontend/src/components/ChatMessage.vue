@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUpdated, ref } from 'vue';
 import { fmtTime } from '../labels';
-import { highlight, renderMarkdown } from '../markdown';
+import { highlight, renderDiagrams, renderMarkdown } from '../markdown';
+import { theme } from '../theme';
 import CharacterPortrait from './CharacterPortrait.vue';
 import AppIcon from './AppIcon.vue';
 import type { Character, Message, PortraitState, ToolCall } from '../types';
@@ -21,8 +22,13 @@ const text = computed(() => {
 });
 const html = computed(() => (props.message.role === 'assistant' ? renderMarkdown(text.value) : null));
 
-onMounted(() => highlight(root.value));
-onUpdated(() => highlight(root.value));
+// Diagrams wait for the reply to finish: a half-streamed block doesn't parse.
+function decorate() {
+  highlight(root.value);
+  if (!streaming.value) void renderDiagrams(root.value, theme.value === 'dark');
+}
+onMounted(decorate);
+onUpdated(decorate);
 
 async function copy() {
   try {

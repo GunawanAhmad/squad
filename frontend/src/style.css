@@ -410,6 +410,13 @@
   .msg > .text :is(ul, ol) { @apply pl-[1.4em]; }
   .msg > .text pre { @apply overflow-x-auto border border-line rounded-[8px]; }
   .msg > .text pre code.hljs, .msg > .text pre code { @apply block px-3 py-2.5 bg-[#1e1e1e] text-[#c9d1d9] whitespace-pre; }
+  .msg > .text .diagram { @apply my-[.5em] mx-0 p-3 overflow-x-auto border border-line rounded-[8px] bg-surface; }
+  .msg > .text .diagram { @apply cursor-zoom-in; }
+  .msg > .text .diagram.zoomed { @apply cursor-zoom-out; }
+  .msg > .text .diagram svg { @apply block h-auto mx-auto; }
+  .msg > .text .diagram.zoomed svg { max-width: none !important; }
+  .msg > .text .diagram-source { @apply -mt-1 mb-[.5em] text-[12.5px]; }
+  .msg > .text .diagram-source summary { @apply w-fit text-muted cursor-pointer; }
   .msg a { @apply text-accent; }
 
   /* Wide content scrolls inside the message instead of crushing columns (.msg's overflow-wrap would break words mid-cell). */
