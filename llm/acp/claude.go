@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -69,6 +70,56 @@ var claudeFlavor = flavor{
 	usage: func(resp sdk.PromptResponse) llm.Usage {
 		return sdkUsage(resp)
 	},
+}
+
+// claudeCodeTools are the built-ins a coding task keeps: the shell, the file
+// tools and its todo list. No web access of its own (fetch_url keeps D3), no
+// subagents, worktrees or skills.
+var claudeCodeTools = []string{"Bash", "BashOutput", "KillShell", "Edit", "Write", "Read", "Glob", "Grep", "NotebookEdit", "TodoWrite"}
+
+// claudeTaskMeta is a coding session's options (spec: Claude's coding session
+// options). Sent on session/new and again on session/resume, so a resumed
+// session never falls back to Claude Code's defaults.
+func claudeTaskMeta() sdk.Meta {
+	var off []string
+	for _, name := range claudeBuiltins {
+		if !slices.Contains(claudeCodeTools, name) {
+			off = append(off, name)
+		}
+	}
+	meta, _ := sdk.NewMeta(map[string]any{"claudeCode": map[string]any{
+		"options": map[string]any{
+			"tools":           claudeCodeTools,
+			"disallowedTools": off,
+			"allowedTools":    []string{"mcp__squad__*"},
+			"strictMcpConfig": true,
+			// Only the coding home's settings, which the sandbox locks: a
+			// project's .claude/settings.json can't allow commands or add hooks.
+			"settingSources":                       []string{"user"},
+			"blockReadsOutsideWorkingDirectories":  true,
+			"blockWritesOutsideWorkingDirectories": true,
+			"allowDangerouslySkipPermissions":      false,
+		},
+	}})
+	return meta
+}
+
+// claudeTaskFlavor is Claude Code as a coding agent: its own coding prompt
+// (no override; the persona goes in the first prompt), edits accepted, and
+// sessions kept for resume.
+func claudeTaskFlavor(home string) flavor {
+	f := claudeFlavor
+	f.mode = "acceptEdits"
+	f.cleanup = nil
+	f.missing = fmt.Sprintf("HOME=%s claude auth login", home)
+	f.prompt = openCodeFlavor.prompt
+	f.newSession = func(cwd, _ string, mcp []sdk.McpServer) sdk.NewSessionRequest {
+		return sdk.NewSessionRequest{Cwd: cwd, McpServers: mcp, Meta: claudeTaskMeta()}
+	}
+	f.resume = func(id sdk.SessionId, cwd string, mcp []sdk.McpServer) sdk.ResumeSessionRequest {
+		return sdk.ResumeSessionRequest{SessionId: id, Cwd: cwd, McpServers: mcp, Meta: claudeTaskMeta()}
+	}
+	return f
 }
 
 // NewClaude is the Claude Code model, with its home written first.

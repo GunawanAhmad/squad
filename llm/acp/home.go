@@ -26,6 +26,33 @@ var openCodeBuiltinTools = []string{
 	"todowrite", "webfetch", "websearch",
 }
 
+// ClaudeSettingsFile is the coding home's Claude Code settings, relative to
+// the home. The sandbox makes it read-only: it is the one settings source a
+// coding session loads.
+const ClaudeSettingsFile = ".claude/settings.json"
+
+// claudeCodeSettings are a coding home's settings: no memory of its own, no
+// hooks, and no way into bypass-permissions mode.
+var claudeCodeSettings = map[string]any{
+	"autoMemoryEnabled": false,
+	"disableAllHooks":   true,
+	"permissions":       map[string]any{"disableBypassPermissionsMode": "disable"},
+}
+
+// ClaudeCodeEnv is the environment a coding Claude gets on top of HOME, PATH
+// and git's identity: no traffic beyond the model API, no self-updates.
+func ClaudeCodeEnv() []string {
+	return []string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}
+}
+
+// writeClaudeCodeHome writes the coding home's settings, creating it if needed.
+func writeClaudeCodeHome(home string) error {
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		return fmt.Errorf("acp: claude code home: %w", err)
+	}
+	return writeJSON(filepath.Join(home, ClaudeSettingsFile), claudeCodeSettings)
+}
+
 // writeClaudeHome writes .claude/settings.json, creating the home if needed.
 func writeClaudeHome(home string) error {
 	dir := filepath.Join(home, ".claude")

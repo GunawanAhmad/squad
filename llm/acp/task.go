@@ -19,7 +19,8 @@ var ErrResumeFailed = errors.New("acp: the session could not be resumed")
 // TaskConfig is one coding task's agent: its own process (wrapped in the
 // sandbox by Command), its folder, and the session it continues.
 type TaskConfig struct {
-	Home    string   // the coding home, absolute (agent-home/opencode-code)
+	Agent   string   // "opencode" (also when empty) or "claude"
+	Home    string   // the coding home, absolute (agent-home/<agent>-code)
 	Cwd     string   // the workspace, absolute
 	Command []string // argv: srt --settings <file> -- env NO_PROXY=... opencode acp --pure
 	Env     []string
@@ -65,14 +66,28 @@ type TaskModel struct {
 // NewTask writes the coding home's config and prepares the agent; nothing
 // starts until Open.
 func NewTask(cfg TaskConfig) (*TaskModel, error) {
-	f := openCodeFlavor
-	f.mode = "squad-code"
-	f.cleanup = nil // sessions are resumed, never deleted per turn
+	if cfg.Agent == "" {
+		cfg.Agent = "opencode"
+	}
+	var f flavor
+	var err error
+	switch cfg.Agent {
+	case "opencode":
+		f = openCodeFlavor
+		f.mode = "squad-code"
+		f.cleanup = nil // sessions are resumed, never deleted per turn
+		err = writeOpenCodeCodeHome(cfg.Home)
+	case "claude":
+		f = claudeTaskFlavor(cfg.Home)
+		err = writeClaudeCodeHome(cfg.Home)
+	default:
+		return nil, fmt.Errorf("acp: no coding agent %q", cfg.Agent)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if cfg.flavor != nil {
 		f = *cfg.flavor
-	}
-	if err := writeOpenCodeCodeHome(cfg.Home); err != nil {
-		return nil, err
 	}
 	if cfg.TurnTimeout <= 0 {
 		cfg.TurnTimeout = 30 * time.Minute
@@ -81,7 +96,7 @@ func NewTask(cfg TaskConfig) (*TaskModel, error) {
 		if len(cfg.Command) == 0 {
 			return nil, errors.New("acp: task has no command")
 		}
-		cfg.Dial = CommandDialer(cfg.Command[0], cfg.Command[1:], cfg.Cwd, cfg.Env, "opencode-task")
+		cfg.Dial = CommandDialer(cfg.Command[0], cfg.Command[1:], cfg.Cwd, cfg.Env, cfg.Agent+"-task")
 	}
 	tm := &TaskModel{cfg: cfg, sessionID: sdk.SessionId(cfg.SessionID)}
 	tm.m = newModel(f, Config{
@@ -129,7 +144,11 @@ func (tm *TaskModel) Open(ctx context.Context, specs []llm.ToolSpec) error {
 	var options []sdk.SessionConfigOption
 	prompted := false
 	if id != "" {
-		res, err := conn.ResumeSession(ctx, sdk.ResumeSessionRequest{SessionId: id, Cwd: tm.cfg.Cwd, McpServers: mcp})
+		req := sdk.ResumeSessionRequest{SessionId: id, Cwd: tm.cfg.Cwd, McpServers: mcp}
+		if tm.m.f.resume != nil {
+			req = tm.m.f.resume(id, tm.cfg.Cwd, mcp)
+		}
+		res, err := conn.ResumeSession(ctx, req)
 		if err != nil {
 			revoke()
 			return fmt.Errorf("%w: %v", ErrResumeFailed, err)

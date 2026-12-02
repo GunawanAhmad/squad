@@ -60,12 +60,14 @@ type flavor struct {
 	name       string // "claude" | "opencode"
 	missing    string // install / sign-in hint
 	newSession func(cwd, system string, mcp []sdk.McpServer) sdk.NewSessionRequest
-	prompt     func(system, transcript string) []sdk.ContentBlock
-	mode       string // value for config option "mode"; "" = leave it
-	modelID    func(model string) string
-	pickerID   func(value string) string // an agent model value as a picker id
-	usage      func(sdk.PromptResponse) llm.Usage
-	cleanup    func(home, cwd string, id sdk.SessionId) error
+	// resume builds session/resume for a task; nil sends the plain request.
+	resume   func(id sdk.SessionId, cwd string, mcp []sdk.McpServer) sdk.ResumeSessionRequest
+	prompt   func(system, transcript string) []sdk.ContentBlock
+	mode     string // value for config option "mode"; "" = leave it
+	modelID  func(model string) string
+	pickerID func(value string) string // an agent model value as a picker id
+	usage    func(sdk.PromptResponse) llm.Usage
+	cleanup  func(home, cwd string, id sdk.SessionId) error
 	// lastError is the agent's own last error for a session, read when a
 	// turn times out; nil or "" when the agent has none to tell.
 	lastError func(home string, id sdk.SessionId) string
