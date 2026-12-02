@@ -127,6 +127,11 @@ async function toggleRead(p: Project) {
                 class="tag"
               >git</span>
               <span class="tag">Direct</span>
+              <span
+                v-if="p.autoApprove"
+                class="tag"
+                title="Commands run without asking"
+              >Auto</span>
             </h2>
             <code class="project-path">{{ p.path }}</code>
             <button

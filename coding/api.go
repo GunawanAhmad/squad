@@ -36,7 +36,7 @@ type StatusInfo struct {
 func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/coding/projects", a.handleProjects)
 	mux.HandleFunc("POST /api/coding/projects", a.handleAddProject)
-	mux.HandleFunc("PATCH /api/coding/projects/{id}", a.handleSetMode)
+	mux.HandleFunc("PATCH /api/coding/projects/{id}", a.handleSetProject)
 	mux.HandleFunc("DELETE /api/coding/projects/{id}", a.handleRemoveProject)
 	mux.HandleFunc("GET /api/coding/projects/{id}/policy", a.handlePolicy)
 	mux.HandleFunc("GET /api/coding/dirs", a.handleDirs)
@@ -51,7 +51,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 }
 
 func projectJSON(p store.CodeProject) map[string]any {
-	return map[string]any{"id": p.ID, "name": p.Name, "path": p.Path, "defaultMode": p.DefaultMode, "isGit": p.IsGit}
+	return map[string]any{"id": p.ID, "name": p.Name, "path": p.Path, "defaultMode": p.DefaultMode, "isGit": p.IsGit, "autoApprove": p.AutoApprove}
 }
 
 func (a *API) handleProjects(w http.ResponseWriter, r *http.Request) {
@@ -158,25 +158,34 @@ func (a *API) handleAddProject(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, projectJSON(p))
 }
 
-func (a *API) handleSetMode(w http.ResponseWriter, r *http.Request) {
+func (a *API) handleSetProject(w http.ResponseWriter, r *http.Request) {
 	id, ok := httpx.PathInt(w, r)
 	if !ok {
 		return
 	}
 	var req struct {
-		DefaultMode string `json:"defaultMode"`
+		DefaultMode *string `json:"defaultMode"`
+		AutoApprove *bool   `json:"autoApprove"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if req.DefaultMode != "direct" {
+	if req.DefaultMode != nil && *req.DefaultMode != "direct" {
 		http.Error(w, "Only Direct mode is available for now.", http.StatusBadRequest)
 		return
 	}
-	if err := a.Store.SetCodeProjectMode(r.Context(), id, req.DefaultMode); err != nil {
-		httpx.RecordError(w, err)
-		return
+	if req.DefaultMode != nil {
+		if err := a.Store.SetCodeProjectMode(r.Context(), id, *req.DefaultMode); err != nil {
+			httpx.RecordError(w, err)
+			return
+		}
+	}
+	if req.AutoApprove != nil {
+		if err := a.Store.SetCodeProjectAuto(r.Context(), id, *req.AutoApprove); err != nil {
+			httpx.RecordError(w, err)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

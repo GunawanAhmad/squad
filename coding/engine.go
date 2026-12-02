@@ -90,6 +90,7 @@ type live struct {
 	agent   Agent
 	used    time.Time
 	cwd     string
+	project int64
 	cancel  context.CancelFunc // the running turn; nil between turns
 	turnCtx context.Context
 	emit    func(runner.Event)
@@ -301,7 +302,7 @@ func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project stor
 		}
 		e.mu.Lock()
 	}
-	l := &live{cwd: project.Path, allowed: map[string]bool{}, pending: map[int64]chan string{}, used: e.now()}
+	l := &live{cwd: project.Path, project: project.ID, allowed: map[string]bool{}, pending: map[int64]chan string{}, used: e.now()}
 	e.live[task.ID] = l
 	e.mu.Unlock()
 

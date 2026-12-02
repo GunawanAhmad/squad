@@ -25,6 +25,7 @@ type CodeProject struct {
 	Path        string // absolute, symlinks resolved by the caller
 	DefaultMode string // direct | isolated
 	IsGit       bool
+	AutoApprove bool // auto mode: tasks run commands without asking
 	CreatedAt   time.Time
 }
 
@@ -84,11 +85,11 @@ func uniqueViolation(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "23505"
 }
 
-const codeProjectCols = `id, name, path, default_mode, is_git, created_at`
+const codeProjectCols = `id, name, path, default_mode, is_git, auto_approve, created_at`
 
 func scanCodeProject(row pgx.Row) (CodeProject, error) {
 	var p CodeProject
-	err := row.Scan(&p.ID, &p.Name, &p.Path, &p.DefaultMode, &p.IsGit, &p.CreatedAt)
+	err := row.Scan(&p.ID, &p.Name, &p.Path, &p.DefaultMode, &p.IsGit, &p.AutoApprove, &p.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CodeProject{}, ErrNotFound
 	}
@@ -135,6 +136,15 @@ func (s *Store) GetCodeProject(ctx context.Context, id int64) (CodeProject, erro
 // SetCodeProjectMode changes the project's default mode.
 func (s *Store) SetCodeProjectMode(ctx context.Context, id int64, mode string) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE code_projects SET default_mode = $2 WHERE id = $1 AND removed_at IS NULL`, id, mode)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// SetCodeProjectAuto turns the project's auto mode on or off.
+func (s *Store) SetCodeProjectAuto(ctx context.Context, id int64, on bool) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE code_projects SET auto_approve = $2 WHERE id = $1 AND removed_at IS NULL`, id, on)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

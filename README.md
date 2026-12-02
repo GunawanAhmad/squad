@@ -235,7 +235,10 @@ and command.
 - **Approvals:** edits inside the folder run; every shell command waits on the
   card for **Approve**, **Allow for this task** (that exact command, this task
   only) or **Reject**. The app never answers "always", so no rule outlives the
-  task. Stop cancels the turn and any waiting request.
+  task. Stop cancels the turn and any waiting request. **Auto-approve
+  commands** (next to the project picker) turns this off for a project: its
+  tasks run commands without asking, still inside the sandbox, and each turn
+  can still be undone.
 - **Lifecycle:** the agent stops after 15 minutes idle and resumes its session
   on your next message (or starts a fresh one seeded with what happened). Dev
   ends the task with `finish_task`, or you close it. Snapshots are kept 30 days

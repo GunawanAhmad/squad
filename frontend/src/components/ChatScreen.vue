@@ -14,7 +14,7 @@ import AppSelect from './AppSelect.vue';
 import AppIcon from './AppIcon.vue';
 import TodayPanel from './TodayPanel.vue';
 import TaskCard from './TaskCard.vue';
-import { applyEvent, listProjects, openTask, type Project, type TaskState } from '../coding';
+import { applyEvent, listProjects, openTask, setAutoApprove, type Project, type TaskState } from '../coding';
 import type { Character, Conversation, LegacyChat, Message, ModelsInfo, PortraitState, StoredMessage } from '../types';
 
 // conversation is the thread the URL asks for; the one actually open goes back up as `conversation`.
@@ -52,6 +52,34 @@ const projectChoice = computed({
     try { localStorage.setItem('project:' + id, v); } catch {}
   },
 });
+
+const project = computed(() => projects.value.find((p) => p.id === projectId.value));
+
+// Auto mode is a project setting: commands run without asking, inside the sandbox.
+async function toggleAuto(e: Event) {
+  const box = e.target as HTMLInputElement;
+  const p = project.value;
+  if (!p) return;
+  const on = box.checked;
+  if (on) {
+    const ok = await ask({
+      title: `Auto-approve commands in ${p.name}?`,
+      body: 'The coder runs commands without asking you first. The sandbox still keeps it to this folder and the allowed sites, and you can undo each turn.',
+      confirm: 'Turn on',
+    });
+    if (!ok) {
+      box.checked = false;
+      return;
+    }
+  }
+  try {
+    await setAutoApprove(p.id, on);
+    p.autoApprove = on;
+  } catch (err) {
+    box.checked = !on;
+    errorToast(err);
+  }
+}
 
 async function loadProjects() {
   projects.value = await listProjects();
@@ -628,6 +656,18 @@ async function send(again?: string) {
             class="tag"
             title="Direct: the coder edits the folder itself. Isolated comes in the next update."
           >Direct</span>
+          <label
+            v-if="project"
+            class="auto"
+            title="Run commands without asking. The sandbox still applies."
+          >
+            <input
+              type="checkbox"
+              :checked="project.autoApprove"
+              @change="toggleAuto"
+            >
+            <span>Auto-approve commands</span>
+          </label>
         </template>
         <AppButton
           v-else
@@ -700,5 +740,6 @@ async function send(again?: string) {
 @reference "../style.css";
 
 .coder-bar { @apply flex flex-wrap items-center gap-2 mt-2 mx-[max(24px,calc((100%-720px)/2))]; }
+.coder-bar .auto { @apply flex items-center gap-1.5 text-muted text-[12.5px] cursor-pointer; }
 .coder-bar .tag { @apply px-2 py-0.5 rounded-full border border-line text-muted text-[12px]; }
 </style>

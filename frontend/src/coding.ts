@@ -5,7 +5,7 @@ import { api } from './api';
 // approvals, turn diffs and undo.
 
 export type Mode = 'direct' | 'isolated';
-export interface Project { id: number; name: string; path: string; defaultMode: Mode; isGit: boolean }
+export interface Project { id: number; name: string; path: string; defaultMode: Mode; isGit: boolean; autoApprove: boolean }
 export interface DirListing { path: string; parent: string; dirs: { name: string; git: boolean }[] }
 export interface CodingStatus { signedIn: boolean; srt: boolean; signIn: string }
 export interface UndoFile { path: string; byAgent: boolean }
@@ -26,6 +26,8 @@ export interface TaskState {
 export const listProjects = () => api<Project[]>('/api/coding/projects');
 export const addProject = (p: { path: string; name: string; defaultMode: Mode }) =>
   api<Project>('/api/coding/projects', { method: 'POST', body: JSON.stringify(p) });
+export const setAutoApprove = (id: number, on: boolean) =>
+  api<void>(`/api/coding/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ autoApprove: on }) });
 export const removeProject = (id: number) => api<void>(`/api/coding/projects/${id}`, { method: 'DELETE' });
 export const projectReadList = (id: number) => api<{ read: string[] }>(`/api/coding/projects/${id}/policy`);
 export const listDirs = (path: string, hidden = false) =>

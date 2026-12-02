@@ -25,7 +25,9 @@ const (
 // permit answers the agent's permission request for a task:
 //  1. an edit whose every location is inside the folder runs;
 //  2. a command the user allowed for this task, word for word, runs;
-//  3. anything else waits for the user, until the turn stops.
+//  3. in auto mode (a project setting, read on every request) everything runs:
+//     the sandbox still bounds it and the turn can be undone;
+//  4. anything else waits for the user, until the turn stops.
 //
 // Only one-time answers are given (acp turns anything else into a reject).
 func (e *Engine) permit(taskID int64, req sdk.RequestPermissionRequest) sdk.RequestPermissionResponse {
@@ -48,6 +50,9 @@ func (e *Engine) permit(taskID int64, req sdk.RequestPermissionRequest) sdk.Requ
 	allowed := l.allowed[key]
 	e.mu.Unlock()
 	if allowed {
+		return acp.AllowOnce(req)
+	}
+	if p, err := e.Store.GetCodeProject(context.WithoutCancel(turnCtx), l.project); err == nil && p.AutoApprove {
 		return acp.AllowOnce(req)
 	}
 

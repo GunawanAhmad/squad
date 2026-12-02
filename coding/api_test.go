@@ -184,3 +184,17 @@ func TestAddProjectRejectsFolderContainingAgentHome(t *testing.T) {
 		t.Fatalf("sibling: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestSetAutoApprove(t *testing.T) {
+	_, _, h, r := apiRig(t)
+	pid := itoa(r.project.ID)
+	if w := call(t, h, "PATCH", "/api/coding/projects/"+pid, `{"autoApprove":true}`); w.Code != http.StatusNoContent {
+		t.Fatalf("patch: %d %s", w.Code, w.Body)
+	}
+	if w := call(t, h, "GET", "/api/coding/projects", ""); !strings.Contains(w.Body.String(), `"autoApprove":true`) {
+		t.Fatalf("projects: %s", w.Body)
+	}
+	if w := call(t, h, "PATCH", "/api/coding/projects/"+pid, `{"defaultMode":"isolated"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("isolated: %d %s", w.Code, w.Body)
+	}
+}

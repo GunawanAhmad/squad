@@ -846,3 +846,25 @@ func TestTurnEmitterDropsAfterClose(t *testing.T) {
 		t.Fatalf("%d events reached the stream, want 1", n)
 	}
 }
+
+func TestAutoApproveRunsCommandsWithoutAsking(t *testing.T) {
+	r := newRig(t)
+	if err := r.db.SetCodeProjectAuto(context.Background(), r.project.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	r.next = func(AgentSetup) *fakeAgent {
+		return &fakeAgent{stream: func(_ context.Context, fa *fakeAgent, _ llm.Request) (llm.Response, error) {
+			fa.ask(sdk.ToolKindExecute, `{"command":"go test ./..."}`)
+			return llm.Response{Text: "ok"}, nil
+		}}
+	}
+	if _, err := r.turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if ans := r.agent(0).answers; len(ans) != 1 || ans[0].Outcome.Selected == nil || ans[0].Outcome.Selected.OptionId != "once" {
+		t.Fatalf("answers: %+v", ans)
+	}
+	if list, _ := r.db.PendingCodeApprovals(context.Background(), r.task.ID); len(list) != 0 {
+		t.Fatalf("auto mode stored an approval: %+v", list)
+	}
+}
