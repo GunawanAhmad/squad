@@ -13,6 +13,7 @@ import ChatScreen from './components/ChatScreen.vue';
 import HomeScreen from './components/HomeScreen.vue';
 import AppIcon from './components/AppIcon.vue';
 import MarketplaceScreen from './components/MarketplaceScreen.vue';
+import ProjectsScreen from './components/ProjectsScreen.vue';
 import MemoryScreen from './components/MemoryScreen.vue';
 import ModelsScreen from './components/ModelsScreen.vue';
 import NewCharacterForm from './components/NewCharacterForm.vue';
@@ -20,7 +21,7 @@ import NewRoomForm from './components/NewRoomForm.vue';
 import RoomScreen from './components/RoomScreen.vue';
 import type { Character, Room } from './types';
 
-type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models';
+type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models' | 'projects';
 const screen = ref<Screen>('home');
 const chars = ref<Character[]>([]);
 const rooms = ref<Room[]>([]);
@@ -66,7 +67,7 @@ onMounted(async () => {
 });
 
 // Every page has a URL: /, /<character>/<conversation>, /rooms/<room>,
-// /memory/<character>, /about, /models, /marketplace. The server keeps those
+// /memory/<character>, /about, /models, /marketplace, /projects. The server keeps those
 // page names out of character ids.
 const path = computed(() => {
   const at = (...parts: string[]) => '/' + parts.filter(Boolean).map(encodeURIComponent).join('/');
@@ -93,7 +94,7 @@ function route() {
   const r = rooms.value.find((x) => x.id === second);
   if (first === 'rooms' && r) openRoom(r);
   else if (first === 'memory') openMemory(second || undefined);
-  else if (first === 'about' || first === 'models' || first === 'marketplace') go(first);
+  else if (first === 'about' || first === 'models' || first === 'marketplace' || first === 'projects') go(first);
   else if (c) pick(c, second);
   else home();
   // An address that names nothing (a deleted character) shows home without a dead back step.
@@ -254,6 +255,18 @@ const notifyLabel = computed(() => ({
           <span class="side-icon"><AppIcon name="box" /></span>
           <span class="side-label">Marketplace</span>
         </button>
+        <button
+          v-if="chars.some((c) => c.coding)"
+          type="button"
+          class="side-item quiet"
+          title="Projects: folders your coders work in"
+          aria-label="Projects"
+          :aria-current="screen === 'projects' ? 'page' : undefined"
+          @click="go('projects')"
+        >
+          <span class="side-icon"><AppIcon name="grid" /></span>
+          <span class="side-label">Projects</span>
+        </button>
 
         <h2 class="side-heading">
           Rooms
@@ -394,6 +407,7 @@ const notifyLabel = computed(() => ({
         :chars="chars"
         :conversation="conversation"
         @conversation="conversation = $event"
+        @projects="go('projects')"
         @memory="openMemory"
         @updated="characterUpdated"
         @deleted="characterDeleted"
@@ -416,6 +430,7 @@ const notifyLabel = computed(() => ({
       />
       <AboutScreen v-else-if="screen === 'about'" />
       <ModelsScreen v-else-if="screen === 'models'" />
+      <ProjectsScreen v-else-if="screen === 'projects'" />
       <MarketplaceScreen
         v-else-if="screen === 'marketplace'"
         @installed="installed"

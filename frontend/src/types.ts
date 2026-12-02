@@ -11,6 +11,7 @@ export interface Character {
   custom: boolean; // made in the app: editable and deletable (shipped agents are not)
   marketplace: boolean; // installed from the marketplace: can be uninstalled
   daily: boolean; // keeps the day: daily thread, check-ins, Today panel
+  coding?: boolean; // a coder: takes coding tasks in a project folder
   ui: {
     tagline: string; description: string; accentColor: string; selectLine: string;
     avatar?: Avatar; // the Notionists face; a stable one is derived from the id when missing
@@ -61,7 +62,8 @@ export type StreamEvent =
   | { type: 'tool'; name: string; args: string; id?: number }
   | { type: 'error'; message: string }
   | { type: 'speaker'; name: string } // room: a new character bubble starts
-  | { type: 'done'; runId?: number; userMessageId?: number; assistantMessageId?: number };
+  | { type: 'task'; data: import('./coding').RawEvent } // a coding task's feed (coding/engine.go)
+  | { type: 'done'; runId?: number; userMessageId?: number; assistantMessageId?: number; taskId?: number };
 
 // Phase 1: the daily loop (handlers_records.go, handlers_due.go).
 export interface Task {

@@ -6,12 +6,15 @@ import AppIcon from './AppIcon.vue';
 import AppButton from './AppButton.vue';
 import AppSelect from './AppSelect.vue';
 import type { AssistantSettings, ModelsInfo } from '../types';
+import { codingStatus, type CodingStatus } from '../coding';
 
 // What each agent is signed into, and the one model every character falls
 // back to. Detection opens a throwaway session per agent: no prompt is sent.
 const info = ref<ModelsInfo | null>(null);
 const settings = ref<AssistantSettings | null>(null);
 const busy = ref(false);
+// Coders run OpenCode in their own home, signed in on its own (a capped key).
+const coding = ref<CodingStatus | null>(null);
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
 const STATUS_WORDS: Record<string, string> = { signed_out: 'signed out', missing: 'not installed', error: 'error', disabled: 'turned off' };
@@ -50,6 +53,7 @@ async function load() {
 }
 
 onMounted(async () => {
+  codingStatus().then((s) => { coding.value = s; }).catch(() => {});
   try {
     await load();
   } catch (err) {
@@ -191,6 +195,42 @@ async function copy(text: string) {
           >
             No agents to ask yet.
           </p>
+          <div
+            v-if="coding"
+            class="agent-row"
+          >
+            <div class="agent-head">
+              <span class="agent-name">Coding (OpenCode)</span>
+              <span class="agent-side">
+                <span
+                  class="agent-status"
+                  :class="coding.signedIn && coding.srt ? 'ok' : 'signed_out'"
+                >{{ !coding.srt ? 'sandbox not installed' : coding.signedIn ? 'signed in' : 'signed out' }}</span>
+              </span>
+            </div>
+            <p class="hint">
+              Coders sign in separately, so you can give them their own key with a spending cap.
+            </p>
+            <div
+              v-if="!coding.srt"
+              class="cmd-row"
+            >
+              <code class="cmd">make acp</code>
+            </div>
+            <div
+              v-else-if="!coding.signedIn"
+              class="cmd-row"
+            >
+              <code class="cmd">{{ coding.signIn }}</code>
+              <AppButton
+                type="button"
+                variant="ghost"
+                @click="copy(coding.signIn)"
+              >
+                <AppIcon name="copy" /> Copy
+              </AppButton>
+            </div>
+          </div>
         </section>
 
         <section class="panel stack">

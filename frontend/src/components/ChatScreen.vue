@@ -13,11 +13,13 @@ import AppButton from './AppButton.vue';
 import AppSelect from './AppSelect.vue';
 import AppIcon from './AppIcon.vue';
 import TodayPanel from './TodayPanel.vue';
+import TaskCard from './TaskCard.vue';
+import { applyEvent, listProjects, openTask, type Project, type TaskState } from '../coding';
 import type { Character, Conversation, LegacyChat, Message, ModelsInfo, PortraitState, StoredMessage } from '../types';
 
 // conversation is the thread the URL asks for; the one actually open goes back up as `conversation`.
 const props = defineProps<{ character: Character; chars: Character[]; conversation?: string }>();
-const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: [id: string]; conversation: [id: string] }>();
+const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: [id: string]; conversation: [id: string]; projects: [] }>();
 
 const c = computed(() => props.character); // edits from the sheet arrive as a new prop
 const id = props.character.id; // the screen is keyed by id, so this never changes
@@ -36,6 +38,29 @@ const logEl = ref<HTMLElement | null>(null);
 const sheet = ref<InstanceType<typeof CharacterSheet>>();
 const panel = ref<InstanceType<typeof TodayPanel>>();
 let controller: AbortController | null = null;
+
+// A coder works on a project the composer names; its open task is pinned above the chat.
+const isCoder = !!props.character.coding;
+const projects = ref<Project[]>([]);
+const projectId = ref(Number(localStorage.getItem('project:' + id) ?? 0));
+const task = ref<TaskState | null>(null);
+const projectOptions = computed(() => projects.value.map((p) => ({ value: String(p.id), label: p.name })));
+const projectChoice = computed({
+  get: () => String(projectId.value),
+  set: (v: string) => {
+    projectId.value = Number(v);
+    try { localStorage.setItem('project:' + id, v); } catch {}
+  },
+});
+
+async function loadProjects() {
+  projects.value = await listProjects();
+  if (!projects.value.some((p) => p.id === projectId.value)) projectChoice.value = String(projects.value[0]?.id ?? 0);
+}
+
+async function loadTask() {
+  task.value = conversationId.value ? await openTask(conversationId.value) : null;
+}
 
 // Daily loop state (assistant only). Trigger messages never reach the UI.
 const lastId = ref(0);
@@ -104,6 +129,18 @@ onMounted(async () => {
     ready.value = true;
     void nextTick(() => { toBottom(); inputEl.value?.focus(); });
   }
+  if (isCoder) {
+    try {
+      await Promise.all([loadProjects(), loadTask()]);
+    } catch (err) {
+      errorToast(err);
+    }
+  }
+});
+
+// Another thread has its own task (or none).
+watch(conversationId, () => {
+  if (isCoder && ready.value) void loadTask().catch(errorToast);
 });
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
@@ -379,6 +416,8 @@ async function send(again?: string) {
     if (inputEl.value) inputEl.value.style.height = '';
   }
 
+  if (task.value && task.value.status !== 'open') task.value = null; // a finished task's card goes with the next message
+
   // The user may start a new chat mid-stream, so pin the list.
   const list = messages.value;
   const at = new Date().toISOString();
@@ -396,14 +435,27 @@ async function send(again?: string) {
       headers: { 'Content-Type': 'application/json' },
       // The character's own model is the default: no override for it, so a
       // character whose model disappeared still runs on the default model.
-      body: JSON.stringify({ content: text, model: model.value === c.value.model ? '' : model.value }), // history lives on the server
+      body: JSON.stringify({
+        content: text, model: model.value === c.value.model ? '' : model.value, // history lives on the server
+        ...(isCoder ? { projectId: projectId.value, mode: 'direct' } : {}),
+      }),
     });
     if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
 
     for await (const e of readNDJSON(res)) {
       if (e.type === 'text') reply.content += e.delta;
       else if (e.type === 'tool') reply.tools!.push({ name: e.name, args: e.args, id: e.id });
-      else if (e.type === 'done') lastId.value = Math.max(lastId.value, e.assistantMessageId ?? 0);
+      else if (e.type === 'task') {
+        // The first event of a new task loads it whole; later ones fold in.
+        if (!task.value) task.value = await openTask(conversationId.value);
+        if (task.value) applyEvent(task.value, e.data);
+      } else if (e.type === 'done') {
+        lastId.value = Math.max(lastId.value, e.assistantMessageId ?? 0);
+        if (e.taskId) {
+          const ended = task.value;
+          task.value = (await openTask(conversationId.value)) ?? ended; // keep a finished task's card until the next message
+        }
+      }
       else if (e.type === 'error') throw new Error(e.message);
     }
   } catch (err) {
@@ -552,6 +604,39 @@ async function send(again?: string) {
         /> New messages
       </button>
 
+      <TaskCard
+        v-if="task"
+        :task="task"
+        :busy="busy"
+        @closed="task = null"
+        @decided="(aid) => { if (task) task.approvals = task.approvals.filter((a) => a.id !== aid) }"
+        @undone="(tid) => { const t = task?.turns.find((x) => x.id === tid); if (t) t.undone = true }"
+      />
+
+      <div
+        v-if="isCoder && ready"
+        class="coder-bar"
+      >
+        <template v-if="projects.length">
+          <AppSelect
+            v-model="projectChoice"
+            :options="projectOptions"
+            aria-label="Project"
+            title="The folder a new task works in"
+          />
+          <span
+            class="tag"
+            title="Direct: the coder edits the folder itself. Isolated comes in the next update."
+          >Direct</span>
+        </template>
+        <AppButton
+          v-else
+          @click="emit('projects')"
+        >
+          <AppIcon name="plus" /> Add a project
+        </AppButton>
+      </div>
+
       <form
         class="composer"
         @submit.prevent="send()"
@@ -610,3 +695,10 @@ async function send(again?: string) {
     />
   </section>
 </template>
+
+<style scoped>
+@reference "../style.css";
+
+.coder-bar { @apply flex flex-wrap items-center gap-2 mx-6 mt-2; }
+.coder-bar .tag { @apply px-2 py-0.5 rounded-full border border-line text-muted text-[12px]; }
+</style>
