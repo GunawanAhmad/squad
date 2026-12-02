@@ -24,6 +24,7 @@ import (
 	"squad/backup"
 	"squad/character"
 	"squad/coding"
+	"squad/httpx"
 	"squad/llm"
 	"squad/llm/acp"
 	"squad/runner"
@@ -208,7 +209,8 @@ func main() {
 
 	addr := envOr("ADDR", "127.0.0.1:8080") // localhost only: there is no auth, anyone who can reach it spends your quota
 	log.Printf("listening on http://%s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	// No login: loopback hosts only, and writes only from the app's own page.
+	log.Fatal(http.ListenAndServe(addr, httpx.LocalOnly(mux)))
 }
 
 // devUI hands the UI to the Vite dev server, which is what makes a saved .vue

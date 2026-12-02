@@ -29,6 +29,7 @@ type fakeAgent struct {
 	stream  func(ctx context.Context, fa *fakeAgent, req llm.Request) (llm.Response, error)
 
 	mu      sync.Mutex
+	exited  bool
 	opened  int
 	closed  int
 	answers []sdk.RequestPermissionResponse
@@ -47,6 +48,12 @@ func (fa *fakeAgent) SessionID() string {
 		return fa.setup.SessionID
 	}
 	return "ses_new"
+}
+
+func (fa *fakeAgent) Exited() bool {
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	return fa.exited
 }
 
 func (fa *fakeAgent) Close() error {
@@ -658,5 +665,184 @@ func TestShutdownClosesAgents(t *testing.T) {
 	r.e.Shutdown()
 	if _, closed := r.agent(0).counts(); closed != 1 {
 		t.Fatal("agent left running at shutdown")
+	}
+}
+
+func TestRecoverClosesTurnCutByRestart(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.next = func(AgentSetup) *fakeAgent { return &fakeAgent{stream: writes(r.project.Path, "a.go", "1")} }
+	if _, err := r.turn(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
+	turns, _ := r.db.CodeTurns(ctx, r.task.ID)
+	// The app died mid-turn: a turn row with no after snapshot.
+	cut, err := r.db.StartCodeTurn(ctx, r.task.ID, nil, turns[0].AfterCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.project.Path, "b.go", "half done")
+	restarted := r.engine(r.e.Tools)
+	restarted.ShadowDir = r.e.ShadowDir
+	if err := restarted.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.db.GetCodeTurn(ctx, cut.ID)
+	if got.AfterCommit == "" {
+		t.Fatal("cut turn still open after Recover")
+	}
+	if _, err := r.e.Undo(ctx, cut.ID, []string{"b.go"}); err != nil {
+		t.Fatalf("undo of the cut turn: %v", err)
+	}
+	if _, err := r.e.Undo(ctx, turns[0].ID, []string{"a.go"}); err != nil {
+		t.Fatalf("undo of the earlier turn: %v", err)
+	}
+}
+
+func TestDeadAgentIsResumed(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, err := r.turn(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
+	first := r.agent(0)
+	first.mu.Lock()
+	first.exited = true // the process died between turns
+	first.mu.Unlock()
+	if _, err := r.turn(ctx, "again"); err != nil {
+		t.Fatal(err)
+	}
+	if _, closed := first.counts(); closed != 1 {
+		t.Fatal("dead agent not closed")
+	}
+	if got := r.agent(1).setup.SessionID; got != "ses_new" {
+		t.Fatalf("new agent resumes %q, want the stored ses_new", got)
+	}
+}
+
+func TestTurnsOnOneTaskDoNotOverlap(t *testing.T) {
+	r := newRig(t)
+	var mu sync.Mutex
+	active, most := 0, 0
+	r.next = func(AgentSetup) *fakeAgent {
+		return &fakeAgent{stream: func(context.Context, *fakeAgent, llm.Request) (llm.Response, error) {
+			mu.Lock()
+			active++
+			most = max(most, active)
+			mu.Unlock()
+			time.Sleep(100 * time.Millisecond)
+			mu.Lock()
+			active--
+			mu.Unlock()
+			return llm.Response{Text: "ok"}, nil
+		}}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := r.turn(context.Background(), "go") // two tabs at once
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if most != 1 {
+		t.Fatalf("%d turns ran at once", most)
+	}
+	r.mu.Lock()
+	n := len(r.agents)
+	r.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d agents started for one task", n)
+	}
+}
+
+func TestUndoOnlyTouchesTheTurnsFiles(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	write(t, r.project.Path, "mine.txt", "user file")
+	r.next = func(AgentSetup) *fakeAgent { return &fakeAgent{stream: writes(r.project.Path, "a.go", "x")} }
+	if _, err := r.turn(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
+	turns, _ := r.db.CodeTurns(ctx, r.task.ID)
+	if _, err := r.e.Undo(ctx, turns[0].ID, []string{"a.go", "mine.txt"}); err == nil {
+		t.Fatal("undo accepted a file the turn didn't change")
+	}
+	if got := read(t, r.project.Path, "mine.txt"); got != "user file" {
+		t.Fatalf("mine.txt = %q", got)
+	}
+}
+
+func TestAllowForTaskIgnoresTheDescription(t *testing.T) {
+	r := newRig(t)
+	second := make(chan sdk.RequestPermissionResponse, 1)
+	r.next = func(AgentSetup) *fakeAgent {
+		return &fakeAgent{stream: func(_ context.Context, fa *fakeAgent, _ llm.Request) (llm.Response, error) {
+			fa.ask(sdk.ToolKindExecute, `{"command":"go test ./...","description":"Run the tests","workdir":"/p"}`)
+			second <- fa.ask(sdk.ToolKindExecute, `{"command":"go test ./...","description":"Run tests again after the fix","workdir":"/p"}`)
+			return llm.Response{Text: "ok"}, nil
+		}}
+	}
+	go func() { _, _ = r.turn(context.Background(), "go") }()
+	a := r.waitPending()
+	if err := r.e.Decide(context.Background(), a.ID, "allow_task"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case resp := <-second:
+		if resp.Outcome.Selected == nil || resp.Outcome.Selected.OptionId != "once" {
+			t.Fatalf("second answer: %+v", resp.Outcome)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the same command with a new description waited for the user again")
+	}
+}
+
+func TestNoEmitAfterTurnReturns(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	task, _ := r.db.GetCodeTask(ctx, r.task.ID)
+	var mu sync.Mutex
+	after := false
+	late := 0
+	if _, err := r.e.Turn(ctx, task, r.char, "go", "user", func(runner.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if after {
+			late++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	after = true
+	mu.Unlock()
+	// A tool update the agent's reader goroutine delivers after the turn ended.
+	r.agent(0).setup.OnUpdate(sdk.SessionNotification{Update: sdk.SessionUpdate{ToolCall: &sdk.SessionUpdateToolCall{ToolCallId: "late", Title: "x"}}})
+	mu.Lock()
+	defer mu.Unlock()
+	if late != 0 {
+		t.Fatalf("%d events written after the turn returned", late)
+	}
+}
+
+func TestTurnEmitterDropsAfterClose(t *testing.T) {
+	n := 0
+	emit, closeEmit := turnEmitter(func(runner.Event) { n++ })
+	grabbed := emit // what onUpdate holds while it stores the event
+	emit(runner.Event{Type: "task"})
+	closeEmit()
+	grabbed(runner.Event{Type: "task"})
+	if n != 1 {
+		t.Fatalf("%d events reached the stream, want 1", n)
 	}
 }

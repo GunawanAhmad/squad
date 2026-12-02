@@ -391,3 +391,44 @@ func TestTaskSeedInFirstPrompt(t *testing.T) {
 		t.Fatalf("seed repeated: %q", promptText(p[1]))
 	}
 }
+
+func TestTaskExitedAfterCrash(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	m := newTestTask(t, a, TaskConfig{})
+	if err := m.Open(context.Background(), echoSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if m.Exited() {
+		t.Fatal("exited before the crash")
+	}
+	a.crash()
+	deadline := time.Now().Add(5 * time.Second)
+	for !m.Exited() {
+		if time.Now().After(deadline) {
+			t.Fatal("Exited never reported the crash")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestTaskQuietCommandOutlastsIdle(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = func(_ context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
+		a.send(req.SessionId, sdk.SessionUpdate{ToolCall: &sdk.SessionUpdateToolCall{
+			ToolCallId: "t1", Title: "go test ./...", Kind: sdk.ToolKindExecute, Status: sdk.ToolCallStatusInProgress}})
+		time.Sleep(200 * time.Millisecond) // a build that prints nothing
+		a.send(req.SessionId, sdk.SessionUpdate{ToolCallUpdate: &sdk.SessionToolCallUpdate{
+			ToolCallId: "t1", Status: sdk.PatchSet(sdk.ToolCallStatusCompleted)}})
+		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
+	}
+	m := newTestTask(t, a, TaskConfig{IdleTimeout: 50 * time.Millisecond})
+	ctx := context.Background()
+	if err := m.Open(ctx, echoSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stream(ctx, taskReq("go"), nil); err != nil {
+		t.Fatalf("turn ended with %v during a quiet command", err)
+	}
+}

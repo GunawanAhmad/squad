@@ -29,6 +29,7 @@ type Agent interface {
 	llm.Model
 	Open(ctx context.Context, specs []llm.ToolSpec) error
 	SessionID() string
+	Exited() bool // the process died; a new agent resumes the session
 	Close() error
 }
 
@@ -65,8 +66,23 @@ type Engine struct {
 	IdleStop  time.Duration // stop an agent this long unused (15m)
 	Now       func() time.Time
 
-	mu   sync.Mutex
-	live map[int64]*live
+	mu    sync.Mutex
+	live  map[int64]*live
+	turns map[int64]*sync.Mutex // one turn per task at a time
+}
+
+// turnLock is the task's turn lock: a second tab's message waits for the
+// first turn, like two messages in one chat.
+func (e *Engine) turnLock(taskID int64) *sync.Mutex {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.turns == nil {
+		e.turns = map[int64]*sync.Mutex{}
+	}
+	if e.turns[taskID] == nil {
+		e.turns[taskID] = &sync.Mutex{}
+	}
+	return e.turns[taskID]
 }
 
 // live is one open task's running state.
@@ -104,6 +120,40 @@ func (e *Engine) Recover(ctx context.Context) error {
 		if _, err := e.Store.StaleCodeApprovals(ctx, t.ID); err != nil {
 			return err
 		}
+		if err := e.closeCutTurns(ctx, t); err != nil {
+			log.Printf("coding: task %d: closing turns cut by the restart: %v", t.ID, err)
+		}
+	}
+	return nil
+}
+
+// closeCutTurns gives a turn the restart interrupted its after snapshot (the
+// folder as it is now), so its diff and undo work and it doesn't block the
+// undo of earlier turns.
+func (e *Engine) closeCutTurns(ctx context.Context, t store.CodeTask) error {
+	turns, err := e.Store.CodeTurns(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	for _, turn := range turns {
+		if turn.AfterCommit != "" {
+			continue
+		}
+		project, err := e.Store.GetCodeProject(ctx, t.ProjectID)
+		if err != nil {
+			return err
+		}
+		shadow, err := OpenShadow(ctx, e.shadowPath(project.ID), project.Path)
+		if err != nil {
+			return err
+		}
+		after, err := shadow.Snapshot(ctx, fmt.Sprintf("task %d: after a turn cut by a restart", t.ID))
+		if err != nil {
+			return err
+		}
+		if err := e.Store.FinishCodeTurn(ctx, turn.ID, after); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -112,12 +162,19 @@ func (e *Engine) Recover(ctx context.Context) error {
 // runner, snapshot again. A cancelled context (Stop, or the browser going
 // away) stops the turn and leaves the task open.
 func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error) {
-	var emitMu sync.Mutex
-	safeEmit := func(ev runner.Event) {
-		emitMu.Lock()
-		defer emitMu.Unlock()
-		emit(ev)
+	lock := e.turnLock(task.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	// The task may have ended while this message waited.
+	if now, err := e.Store.GetCodeTask(ctx, task.ID); err != nil {
+		return runner.Result{}, err
+	} else if now.Status != "open" {
+		return runner.Result{}, fmt.Errorf("task #%d is %s", task.ID, now.Status)
+	} else {
+		task = now
 	}
+	safeEmit, closeEmit := turnEmitter(emit)
+	defer closeEmit()
 
 	project, err := e.Store.GetCodeProject(ctx, task.ProjectID)
 	if err != nil {
@@ -198,6 +255,28 @@ func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Charact
 	return res, turnErr
 }
 
+// turnEmitter serializes a turn's writes to its stream (the runner, the ACP
+// reader goroutine and approvals all write) and drops any write after the
+// turn returned: the HTTP response is finished by then, and a write to it
+// from another goroutine would bring the app down.
+func turnEmitter(emit func(runner.Event)) (send func(runner.Event), closeEmit func()) {
+	var mu sync.Mutex
+	closed := false
+	send = func(ev runner.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !closed {
+			emit(ev)
+		}
+	}
+	closeEmit = func() {
+		mu.Lock()
+		closed = true
+		mu.Unlock()
+	}
+	return send, closeEmit
+}
+
 // agentFor returns the task's live agent, starting it (and resuming its
 // session) when needed. A session that can't be resumed is replaced by a
 // fresh one seeded with what happened so far.
@@ -208,8 +287,19 @@ func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project stor
 		e.live = map[int64]*live{}
 	}
 	if l, ok := e.live[task.ID]; ok {
+		if l.agent == nil || !l.agent.Exited() {
+			e.mu.Unlock()
+			return l, nil
+		}
+		// The process died since the last turn: start a new one that resumes
+		// the stored session.
+		delete(e.live, task.ID)
 		e.mu.Unlock()
-		return l, nil
+		_ = l.agent.Close()
+		if stored, err := e.Store.GetCodeTask(ctx, task.ID); err == nil {
+			task = stored
+		}
+		e.mu.Lock()
 	}
 	l := &live{cwd: project.Path, allowed: map[string]bool{}, pending: map[int64]chan string{}, used: e.now()}
 	e.live[task.ID] = l
@@ -534,6 +624,15 @@ func (e *Engine) Undo(ctx context.Context, turnID int64, paths []string) (UndoRe
 	}
 	if slices.ContainsFunc(turns, func(t store.CodeTurn) bool { return t.ID > turn.ID && t.UndoneAt == nil }) {
 		return UndoResult{}, ErrNewerTurn
+	}
+	changed, err := shadow.Changed(ctx, turn.BeforeCommit, turn.AfterCommit)
+	if err != nil {
+		return UndoResult{}, err
+	}
+	for _, p := range paths {
+		if !slices.Contains(changed, p) {
+			return UndoResult{}, fmt.Errorf("coding: %s was not changed by this turn", p)
+		}
 	}
 	res, err := shadow.Undo(ctx, turn.BeforeCommit, turn.AfterCommit, paths)
 	if err != nil {

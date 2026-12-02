@@ -79,7 +79,29 @@ func TestSandboxTaskConfig(t *testing.T) {
 			t.Fatalf("env lacks %s:\n%s", w, env)
 		}
 	}
-	if len(cfg.Env) != 6 || strings.Contains(env, "SSH_AUTH_SOCK") {
+	if len(cfg.Env) != 8 || strings.Contains(env, "SSH_AUTH_SOCK") {
 		t.Fatalf("env passes more than it should:\n%s", env)
+	}
+
+	// The agent's rules come from the environment, which it can't edit: a
+	// project opencode.json (an auto-allowed edit) or a planted
+	// opencode.jsonc in the coding home must not turn approvals off.
+	if !slices.Contains(cfg.Env, "OPENCODE_DISABLE_PROJECT_CONFIG=1") {
+		t.Fatalf("project config not disabled:\n%s", env)
+	}
+	var inline struct {
+		Agent map[string]struct {
+			Permission map[string]string `json:"permission"`
+		} `json:"agent"`
+	}
+	for _, kv := range cfg.Env {
+		if v, ok := strings.CutPrefix(kv, "OPENCODE_CONFIG_CONTENT="); ok {
+			if err := json.Unmarshal([]byte(v), &inline); err != nil {
+				t.Fatalf("inline config: %v", err)
+			}
+		}
+	}
+	if inline.Agent["squad-code"].Permission["bash"] != "ask" || inline.Agent["squad-code"].Permission["external_directory"] != "deny" {
+		t.Fatalf("inline config lacks the squad-code rules: %+v", inline)
 	}
 }

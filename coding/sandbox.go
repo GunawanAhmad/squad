@@ -72,6 +72,7 @@ func (sb Sandbox) taskConfig(s AgentSetup) (acp.TaskConfig, error) {
 		"GIT_AUTHOR_NAME=" + s.Character.Name, "GIT_AUTHOR_EMAIL=" + email,
 		"GIT_COMMITTER_NAME=" + s.Character.Name, "GIT_COMMITTER_EMAIL=" + email,
 	}
+	env = append(env, acp.CodeConfigEnv()...)
 	cwd := s.Task.Cwd
 	if cwd == "" {
 		cwd = s.Project.Path

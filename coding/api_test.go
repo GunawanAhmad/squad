@@ -163,3 +163,24 @@ func TestOpenTaskForConversation(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestAddProjectRejectsFolderContainingAgentHome(t *testing.T) {
+	a, home, h, _ := apiRig(t)
+	mkdir(t, a.AgentHome)
+	// The app's own repo (agent-home's parent) and anything above it hold the
+	// chat agents' unsandboxed homes, backups and .env.
+	for _, path := range []string{filepath.Join(home, "squad"), filepath.Dir(filepath.Join(home, "squad"))} {
+		if path == home {
+			continue // refused for being the home folder already
+		}
+		w := call(t, h, "POST", "/api/coding/projects", `{"path":"`+path+`","name":"x"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("add %s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	// A sibling folder is fine.
+	sib := mkdir(t, filepath.Join(home, "other"))
+	if w := call(t, h, "POST", "/api/coding/projects", `{"path":"`+sib+`","name":"other"}`); w.Code != http.StatusCreated {
+		t.Fatalf("sibling: %d %s", w.Code, w.Body)
+	}
+}

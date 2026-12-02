@@ -188,3 +188,24 @@ func TestUndoRefusesPathsOutsideFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestUndoRefusesSymlinkedParent(t *testing.T) {
+	s, folder := shadow(t)
+	outside := t.TempDir()
+	write(t, folder, "d/x", "old")
+	before := snap(t, s)
+	// The agent swaps d/ for a link to somewhere outside the folder.
+	if err := os.RemoveAll(filepath.Join(folder, "d")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(folder, "d")); err != nil {
+		t.Fatal(err)
+	}
+	after := snap(t, s)
+	if _, err := s.Undo(context.Background(), before, after, []string{"d/x"}); err == nil {
+		t.Fatal("undo wrote through a link out of the folder")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "x")); !os.IsNotExist(err) {
+		t.Fatalf("file written outside the folder: %v", err)
+	}
+}

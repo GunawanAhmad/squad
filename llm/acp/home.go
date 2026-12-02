@@ -75,7 +75,21 @@ func writeOpenCodeCodeHome(home string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("acp: opencode code home: %w", err)
 	}
-	cfg := map[string]any{
+	return writeJSON(filepath.Join(dir, "opencode.json"), openCodeCodeConfig())
+}
+
+// CodeConfigEnv carries the coding agent's rules in the environment, which
+// the sandboxed agent can't edit. OpenCode merges a project opencode.json and
+// the home's opencode.jsonc over the home's file, and both are folders the
+// agent may write; the inline config wins over both, and project config is
+// off.
+func CodeConfigEnv() []string {
+	b, _ := json.Marshal(openCodeCodeConfig())
+	return []string{"OPENCODE_CONFIG_CONTENT=" + string(b), "OPENCODE_DISABLE_PROJECT_CONFIG=1"}
+}
+
+func openCodeCodeConfig() map[string]any {
+	return map[string]any{
 		"$schema": "https://opencode.ai/config.json",
 		"agent": map[string]any{
 			"squad-code": map[string]any{
@@ -87,7 +101,6 @@ func writeOpenCodeCodeHome(home string) error {
 			},
 		},
 	}
-	return writeJSON(filepath.Join(dir, "opencode.json"), cfg)
 }
 
 func writeJSON(path string, v any) error {

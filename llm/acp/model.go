@@ -240,7 +240,10 @@ type turn struct {
 
 	idleMu sync.Mutex
 	idle   *time.Timer
-	paused bool
+	pauses int // app tools, approvals and running commands each hold one
+	// running are the agent's shell commands still in progress: a quiet
+	// build is not the agent going quiet.
+	running map[sdk.ToolCallId]bool
 }
 
 // configure sets the mode and the model on the new session. A model the agent
@@ -552,6 +555,7 @@ func (t *turn) update(n sdk.SessionNotification) {
 		t.notifyLocked()
 		t.seenMu.Unlock()
 	}
+	t.trackCommand(n)
 	// Every update, whatever it was, says the agent is alive.
 	t.touch()
 }
@@ -673,7 +677,7 @@ func (t *turn) armIdle() {
 	t.idleMu.Lock()
 	defer t.idleMu.Unlock()
 	t.idle = time.NewTimer(t.m.cfg.IdleTimeout)
-	t.paused = false
+	t.pauses = 0
 }
 
 func (t *turn) stopIdle() {
@@ -696,7 +700,7 @@ func (t *turn) touch() {
 	if t.idle == nil {
 		return
 	}
-	if t.paused {
+	if t.pauses > 0 {
 		return
 	}
 	t.idle.Stop()
@@ -715,7 +719,7 @@ func (t *turn) waiting(on bool) {
 func (t *turn) pauseIdle() {
 	t.idleMu.Lock()
 	defer t.idleMu.Unlock()
-	t.paused = true
+	t.pauses++
 	if t.idle != nil {
 		t.idle.Stop()
 	}
@@ -724,9 +728,42 @@ func (t *turn) pauseIdle() {
 func (t *turn) resumeIdle() {
 	t.idleMu.Lock()
 	defer t.idleMu.Unlock()
-	t.paused = false
-	if t.idle != nil {
+	if t.pauses > 0 {
+		t.pauses--
+	}
+	if t.idle != nil && t.pauses == 0 {
 		t.idle.Stop()
 		t.idle.Reset(t.m.cfg.IdleTimeout)
+	}
+}
+
+// trackCommand pauses the idle timer from a shell command's start until it
+// completes or fails.
+func (t *turn) trackCommand(n sdk.SessionNotification) {
+	if call := n.Update.ToolCall; call != nil && call.Kind == sdk.ToolKindExecute &&
+		call.Status != sdk.ToolCallStatusCompleted && call.Status != sdk.ToolCallStatusFailed {
+		t.idleMu.Lock()
+		if t.running == nil {
+			t.running = map[sdk.ToolCallId]bool{}
+		}
+		started := !t.running[call.ToolCallId]
+		t.running[call.ToolCallId] = true
+		t.idleMu.Unlock()
+		if started {
+			t.pauseIdle()
+		}
+	}
+	if up := n.Update.ToolCallUpdate; up != nil {
+		status, ok := up.Status.Value()
+		if !ok || (status != sdk.ToolCallStatusCompleted && status != sdk.ToolCallStatusFailed) {
+			return
+		}
+		t.idleMu.Lock()
+		was := t.running[up.ToolCallId]
+		delete(t.running, up.ToolCallId)
+		t.idleMu.Unlock()
+		if was {
+			t.resumeIdle()
+		}
 	}
 }

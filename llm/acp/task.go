@@ -56,6 +56,7 @@ type TaskModel struct {
 	options    []sdk.SessionConfigOption
 	model      string // the model last set on the session
 	prompted   bool   // the session already holds the persona and history
+	dead       bool   // the process exited: the engine starts a new one and resumes
 	cur        *turn
 	revoke     func()
 	unregister func()
@@ -262,9 +263,20 @@ func (tm *TaskModel) update(n sdk.SessionNotification) {
 }
 
 func (tm *TaskModel) exited(err error) {
+	tm.mu.Lock()
+	tm.dead = true
+	tm.mu.Unlock()
 	if t := tm.current(); t != nil {
 		t.exited(err)
 	}
+}
+
+// Exited reports that the agent process died; the session stays stored and
+// a new TaskModel can resume it.
+func (tm *TaskModel) Exited() bool {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	return tm.dead
 }
 
 func (tm *TaskModel) waiting(on bool) {

@@ -98,6 +98,14 @@ func within(path, dir string) bool {
 	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
+// contains reports whether dir sits inside path (or is it).
+func contains(path, dir string) bool {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	return dir == path || strings.HasPrefix(dir, path+string(filepath.Separator))
+}
+
 func isGitRepo(path string) bool {
 	return exec.Command("git", "-C", path, "rev-parse", "--show-toplevel").Run() == nil
 }
@@ -120,6 +128,10 @@ func (a *API) handleAddProject(w http.ResponseWriter, r *http.Request) {
 			why = "Pick a project folder, not your whole home folder."
 		} else if a.AgentHome != "" && within(path, a.AgentHome) {
 			why = "That folder belongs to the app."
+		} else if a.AgentHome != "" && contains(path, a.AgentHome) {
+			// The app's own folder holds the chat agents' unsandboxed homes,
+			// backups and .env: a coder must never read or write them.
+			why = "That folder holds the app itself; pick a folder that doesn't contain it."
 		}
 	}
 	if why != "" {

@@ -156,13 +156,38 @@ func (s *Shadow) onDisk(ctx context.Context, path string) (string, error) {
 	return strings.TrimSpace(id), err
 }
 
+// insideTree reports whether path's parent folder, with every link resolved,
+// is still inside the folder: the agent may have swapped a folder for a link
+// pointing elsewhere, and undo runs outside the sandbox.
+func (s *Shadow) insideTree(path string) bool {
+	root, err := filepath.EvalSymlinks(s.WorkTree)
+	if err != nil {
+		return false
+	}
+	dir := filepath.Dir(filepath.Join(s.WorkTree, path))
+	for {
+		if _, err := os.Lstat(dir); err == nil {
+			break
+		}
+		if dir == s.WorkTree || dir == filepath.Dir(dir) {
+			return false
+		}
+		dir = filepath.Dir(dir) // a folder undo will create: check its nearest existing parent
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	return real == root || strings.HasPrefix(real, root+string(filepath.Separator))
+}
+
 // Undo puts the listed paths back as they were in before. A file is restored
 // only while it still matches after: a file the user changed since is
 // skipped, never overwritten.
 func (s *Shadow) Undo(ctx context.Context, before, after string, paths []string) (UndoResult, error) {
 	var res UndoResult
 	for _, p := range paths {
-		if !filepath.IsLocal(p) {
+		if !filepath.IsLocal(p) || !s.insideTree(p) {
 			return res, fmt.Errorf("undo: path %q is outside the folder", p)
 		}
 		now, err := s.onDisk(ctx, p)
@@ -192,6 +217,12 @@ func (s *Shadow) Undo(ctx context.Context, before, after string, paths []string)
 		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return res, err
+		}
+		// A link in the file's place is replaced, never written through.
+		if info, err := os.Lstat(full); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			if err := os.Remove(full); err != nil {
+				return res, err
+			}
 		}
 		if err := os.WriteFile(full, []byte(content), mode); err != nil {
 			return res, err

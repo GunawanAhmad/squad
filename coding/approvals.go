@@ -151,8 +151,19 @@ func insideEdit(call sdk.ToolCallUpdate, cwd string) bool {
 	return true
 }
 
-// commandKey is what "allow for this task" remembers: the exact raw input.
+// commandKey is what "allow for this task" remembers: the exact command and
+// the folder it runs in. The agent's own description of the call changes
+// every time, so it is left out; any other input falls back to the whole raw
+// input.
 func commandKey(call sdk.ToolCallUpdate) string {
 	raw, _ := call.RawInput.Value()
+	var in struct {
+		Command string `json:"command"`
+		Workdir string `json:"workdir"`
+		Cwd     string `json:"cwd"`
+	}
+	if json.Unmarshal(raw, &in) == nil && in.Command != "" {
+		return in.Command + "\x00" + in.Workdir + in.Cwd
+	}
 	return strings.TrimSpace(string(raw))
 }
