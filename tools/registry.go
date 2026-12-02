@@ -36,6 +36,10 @@ type Env struct {
 	// speaking character, and the other members present. Empty means just
 	// "me" and the character.
 	FactSubjects []string
+	// TaskProject and TaskMode are what a coder's composer showed when the
+	// message was sent: the project and mode start_task uses. Zero elsewhere.
+	TaskProject int64
+	TaskMode    string
 }
 
 // Result is what a tool returns: text for the model and, for write tools, the

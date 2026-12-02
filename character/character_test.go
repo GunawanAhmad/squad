@@ -3,6 +3,7 @@ package character
 import (
 	"context"
 	"errors"
+	"squad/coding"
 	"squad/daily"
 	"strings"
 	"testing"
@@ -214,6 +215,7 @@ func TestInstallAndUninstallMarketplaceAgent(t *testing.T) {
 func allTools() *tools.Registry {
 	r := tools.New()
 	daily.Register(r)
+	coding.Register(r)
 	return r
 }
 
@@ -258,5 +260,23 @@ func TestResolveModel(t *testing.T) {
 				t.Fatalf("got (%q, %q), want (%q, %q)", provider, model, tc.provider, tc.model)
 			}
 		})
+	}
+}
+
+func TestValidateCodingToolsNeedCoding(t *testing.T) {
+	reg := allTools()
+	persona := []Character{{ID: "p", Name: "P", Model: "m", Tools: []string{"start_task"}}}
+	if err := Validate(persona, reg); err == nil || !strings.Contains(err.Error(), "start_task") {
+		t.Fatalf("non-coder with start_task: %v, want an error naming the tool", err)
+	}
+	coder := []Character{{ID: "dev", Name: "Dev", Model: "m", Coding: true, Tools: []string{"start_task", "finish_task", "remember"}}}
+	if err := Validate(coder, reg); err != nil {
+		t.Fatalf("coder: %v", err)
+	}
+}
+
+func TestToAssistantCarriesCoding(t *testing.T) {
+	if !ToAssistant(Character{ID: "dev", Coding: true}, "opencode", "m").Coding {
+		t.Fatal("ToAssistant dropped Coding")
 	}
 }

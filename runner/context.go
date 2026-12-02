@@ -40,6 +40,8 @@ type Character struct {
 	// Daily marks the daily agent: the turn asks Config.DayContext for the
 	// day's records (outside rooms). Personas never see the user's day.
 	Daily bool
+	// Coding marks a coder: it may start tasks that work in a project folder.
+	Coding bool
 	// Discretion (0-10) is how much the character shares about the user in a
 	// room; the share gate uses it.
 	Discretion int

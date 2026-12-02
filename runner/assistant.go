@@ -153,6 +153,13 @@ type TurnRequest struct {
 	// Participants are the character ids present (including the speaker), so a
 	// remembered fact can be about any of them. Empty in 1:1 chats.
 	Participants []string
+	// Agent, when set, is the task's own agent (a coder's sandboxed process
+	// with a lasting session); it runs the turn instead of the provider's.
+	Agent llm.Model
+	// TaskProject and TaskMode are the coder composer's project and mode,
+	// handed to tools (start_task). Zero for every other turn.
+	TaskProject int64
+	TaskMode    string
 }
 
 // Event mirrors the NDJSON the frontend already knows.
@@ -163,6 +170,9 @@ type Event struct {
 	Args    string `json:"args,omitempty"`
 	Message string `json:"message,omitempty"`
 	ID      int64  `json:"id,omitempty"` // tool_calls row, for the Undo button
+	// Data is a coding task's event (Type "task"): tool calls, approvals,
+	// turn diffs. The coding package defines its shape.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 type Result struct {
@@ -209,9 +219,12 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		return Result{}, fmt.Errorf("conversation %s belongs to character %s", conv.ID, conv.CharacterID)
 	}
 
-	model, err := r.modelFor(r.settingsFor(ctx), req.Character.Provider)
-	if err != nil {
-		return Result{}, err
+	model := req.Agent
+	if model == nil {
+		model, err = r.modelFor(r.settingsFor(ctx), req.Character.Provider)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	modelName := req.Model
 	if modelName == "" {
@@ -330,6 +343,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		FactSubjects: factSubjects(req.Character.ID, req.Participants),
 		DB:           r.db, Loc: set.Loc, Day: day, DayStartsAt: set.DayStartsAt,
 		SourceMessageID: &userMsg.ID, Embedder: r.embedder,
+		TaskProject: req.TaskProject, TaskMode: req.TaskMode,
 	}
 
 	st := &turnState{convID: conv.ID, runID: runID, env: env, emit: emit}

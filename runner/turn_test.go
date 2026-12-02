@@ -847,3 +847,48 @@ func TestExecPassesCharacterID(t *testing.T) {
 		t.Fatalf("CharacterID = %q, want ria", got)
 	}
 }
+
+func TestTurnUsesRequestAgent(t *testing.T) {
+	st := newFakeStore()
+	r, shared := testRunner(st, llm.FakeStep{Text: "from shared"})
+	task := llm.NewFake(llm.FakeStep{Text: "from task"})
+	res, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: testChar, Input: "go", Agent: task,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "from task" {
+		t.Fatalf("text = %q, want from task", res.Text)
+	}
+	if n := len(shared.Requests()); n != 0 {
+		t.Fatalf("shared model called %d times", n)
+	}
+}
+
+func TestTurnPassesTaskChoiceToTools(t *testing.T) {
+	st := newFakeStore()
+	r, _ := testRunner(st, llm.FakeStep{
+		Exec: []llm.FakeExec{{Call: llm.ToolCall{Name: "record", Arguments: `{}`}}},
+		Text: "ok",
+	})
+	var gotProject int64
+	var gotMode string
+	r.tools.Add(&tools.Tool{
+		Name: "record", Parameters: map[string]any{"type": "object"},
+		Run: func(_ context.Context, env tools.Env, _ string) (tools.Result, error) {
+			gotProject, gotMode = env.TaskProject, env.TaskMode
+			return tools.Result{Text: "ok"}, nil
+		},
+	})
+	char := testChar
+	char.Tools = []string{"record"}
+	if _, err := r.Turn(context.Background(), TurnRequest{
+		ConversationID: "c1", Character: char, Input: "go", TaskProject: 7, TaskMode: "direct",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if gotProject != 7 || gotMode != "direct" {
+		t.Fatalf("tool saw project %d mode %q, want 7 direct", gotProject, gotMode)
+	}
+}

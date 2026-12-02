@@ -22,6 +22,7 @@ import (
 	"squad/agents"
 	"squad/backup"
 	"squad/character"
+	"squad/coding"
 	"squad/llm"
 	"squad/llm/acp"
 	"squad/runner"
@@ -38,6 +39,7 @@ var webFS embed.FS
 var toolRegistry = func() *tools.Registry {
 	r := tools.New()
 	daily.Register(r)
+	coding.Register(r)
 	return r
 }()
 

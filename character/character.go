@@ -25,6 +25,9 @@ type Character struct {
 	// check-ins, and the task, activity and reminder tools. Only agents shipped
 	// in agents/ may set it, and at most one is in the roster at a time.
 	Daily bool `json:"daily,omitempty"`
+	// Coding marks a coder: it gets start_task and finish_task and works in a
+	// project folder inside a sandbox. Only agents shipped in agents/ set it.
+	Coding bool `json:"coding,omitempty"`
 	// Context is this character's own memory stack: "memory" (default) means
 	// profile.md plus its own core facts and pre-retrieval; "none" means none.
 	// Memory is never shared between characters.
@@ -55,13 +58,16 @@ var WebTools = []string{"web_search", "fetch_url"}
 // them scoped to themselves by the store, never the assistant's.
 var MemoryTools = []string{"remember", "forget", "recall"}
 
+// CodingTools are a coder's own: starting a task and ending it.
+var CodingTools = []string{"start_task", "finish_task"}
+
 // ToAssistant maps a configured character to the turn runner's view.
 // Every turn request (1:1, daily, room) goes through here so a new field is
 // wired in one place.
 func ToAssistant(c Character, provider, model string) runner.Character {
 	return runner.Character{
 		ID: c.ID, Name: c.Name, Provider: provider, Model: model, Persona: c.Persona,
-		Tools: c.Tools, Context: c.Context, Daily: c.Daily,
+		Tools: c.Tools, Context: c.Context, Daily: c.Daily, Coding: c.Coding,
 		Discretion: DiscretionOf(c),
 	}
 }
@@ -89,6 +95,13 @@ func Validate(list []Character, reg *tools.Registry) error {
 		for _, t := range c.Tools {
 			if !reg.Has(t) {
 				return fmt.Errorf("character %q: unknown tool %q", c.ID, t)
+			}
+			// Only coders start and finish coding tasks.
+			if slices.Contains(CodingTools, t) {
+				if !c.Coding {
+					return fmt.Errorf("character %q: only coders get %q", c.ID, t)
+				}
+				continue
 			}
 			// Personas may read the web and keep their own memory; they never
 			// get the daily-domain tools (that is the daily agent's job).
