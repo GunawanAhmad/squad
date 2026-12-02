@@ -28,6 +28,9 @@ type TaskConfig struct {
 	// sandbox the app is reached through the proxy as "localhost".
 	ToolHost  string
 	SessionID string // resume this session when set
+	// Seed goes first in a new session's first prompt: what a session that
+	// could not be resumed had done.
+	Seed string
 	// TurnTimeout bounds one turn (default 30m); IdleTimeout ends a turn the
 	// agent went quiet in (default 90s), paused while a permission waits.
 	TurnTimeout time.Duration
@@ -202,6 +205,9 @@ func (tm *TaskModel) Stream(ctx context.Context, req llm.Request, onText func(st
 		blocks = []sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: lastMessage(req.Messages)}}}
 	} else {
 		blocks = tm.m.f.prompt(req.System, Transcript(req.Messages))
+		if tm.cfg.Seed != "" {
+			blocks = append([]sdk.ContentBlock{{Text: &sdk.ContentBlockText{Type: "text", Text: tm.cfg.Seed}}}, blocks...)
+		}
 	}
 
 	t := &turn{

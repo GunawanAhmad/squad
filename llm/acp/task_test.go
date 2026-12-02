@@ -368,3 +368,26 @@ func TestTaskCodeHomeConfig(t *testing.T) {
 		t.Fatalf("web tools on: %v", code.Tools)
 	}
 }
+
+func TestTaskSeedInFirstPrompt(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.configOptions = modelOptions("a")
+	a.onPrompt = endTurn
+	m := newTestTask(t, a, TaskConfig{Seed: "Goal: fix the login"})
+	ctx := context.Background()
+	if err := m.Open(ctx, echoSpec()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := m.Stream(ctx, taskReq("go on"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := a.promptsSeen()
+	if !strings.HasPrefix(promptText(p[0]), "Goal: fix the login") {
+		t.Fatalf("first prompt: %q", promptText(p[0]))
+	}
+	if strings.Contains(promptText(p[1]), "Goal:") {
+		t.Fatalf("seed repeated: %q", promptText(p[1]))
+	}
+}
