@@ -19,6 +19,9 @@ func TestLocalOnly(t *testing.T) {
 		{"cross-site post", "POST", "127.0.0.1:8080", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}, 403},
 		{"cross-site post, old browser", "POST", "127.0.0.1:8080", map[string]string{"Origin": "https://evil.example"}, 403},
 		{"same-site other port", "DELETE", "127.0.0.1:8080", map[string]string{"Origin": "http://127.0.0.1:9999", "Sec-Fetch-Site": "same-site"}, 403},
+		{"same-origin post, referrer stripped", "POST", "127.0.0.1:8080", map[string]string{"Origin": "null", "Sec-Fetch-Site": "same-origin"}, 204},
+		{"sandboxed frame on another site", "POST", "127.0.0.1:8080", map[string]string{"Origin": "null", "Sec-Fetch-Site": "cross-site"}, 403},
+		{"opaque origin, old browser", "POST", "127.0.0.1:8080", map[string]string{"Origin": "null"}, 403},
 		{"dns rebinding", "GET", "evil.example:8080", nil, 403},
 		{"ipv6 loopback", "GET", "[::1]:8080", nil, 204},
 	}
