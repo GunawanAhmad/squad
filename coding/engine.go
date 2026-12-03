@@ -24,7 +24,7 @@ import (
 	"squad/tools"
 )
 
-// Agent is a task's own agent: a sandboxed process with a lasting session.
+// Agent is a task's own agent: a process with a lasting session.
 type Agent interface {
 	llm.Model
 	Open(ctx context.Context, specs []llm.ToolSpec) error

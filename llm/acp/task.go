@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,18 +15,15 @@ import (
 // ErrResumeFailed is a task whose stored session the agent could not resume.
 var ErrResumeFailed = errors.New("acp: the session could not be resumed")
 
-// TaskConfig is one coding task's agent: its own process (wrapped in the
-// sandbox by Command), its folder, and the session it continues.
+// TaskConfig is one coding task's agent: its own process, its folder, and the
+// session it continues.
 type TaskConfig struct {
-	Agent   string   // "opencode" (also when empty) or "claude"
-	Home    string   // the coding home, absolute (agent-home/<agent>-code)
-	Cwd     string   // the workspace, absolute
-	Command []string // argv: srt --settings <file> -- env NO_PROXY=... opencode acp --pure
-	Env     []string
-	Tools   *ToolServer
-	// ToolHost replaces 127.0.0.1 in the tool server's URL: inside the
-	// sandbox the app is reached through the proxy as "localhost".
-	ToolHost  string
+	Agent     string   // "opencode" (also when empty) or "claude"
+	Home      string   // the user's home, absolute: the agent runs like their terminal
+	Cwd       string   // the workspace, absolute
+	Command   []string // argv: opencode acp --pure, or claude-agent-acp
+	Env       []string
+	Tools     *ToolServer
 	SessionID string // resume this session when set
 	// Seed goes first in a new session's first prompt: what a session that
 	// could not be resumed had done.
@@ -63,28 +59,21 @@ type TaskModel struct {
 	unregister func()
 }
 
-// NewTask writes the coding home's config and prepares the agent; nothing
-// starts until Open.
+// NewTask prepares the agent; nothing starts until Open.
 func NewTask(cfg TaskConfig) (*TaskModel, error) {
 	if cfg.Agent == "" {
 		cfg.Agent = "opencode"
 	}
 	var f flavor
-	var err error
 	switch cfg.Agent {
 	case "opencode":
 		f = openCodeFlavor
 		f.mode = "squad-code"
 		f.cleanup = nil // sessions are resumed, never deleted per turn
-		err = writeOpenCodeCodeHome(cfg.Home)
 	case "claude":
-		f = claudeTaskFlavor(cfg.Home)
-		err = writeClaudeCodeHome(cfg.Home)
+		f = claudeTaskFlavor()
 	default:
 		return nil, fmt.Errorf("acp: no coding agent %q", cfg.Agent)
-	}
-	if err != nil {
-		return nil, err
 	}
 	if cfg.flavor != nil {
 		f = *cfg.flavor
@@ -131,9 +120,6 @@ func (tm *TaskModel) Open(ctx context.Context, specs []llm.ToolSpec) error {
 		var token string
 		token, revoke = tm.cfg.Tools.Register(specs, tm.call)
 		url := tm.cfg.Tools.URL()
-		if tm.cfg.ToolHost != "" {
-			url = strings.Replace(url, "127.0.0.1", tm.cfg.ToolHost, 1)
-		}
 		mcp = []sdk.McpServer{{Http: &sdk.McpServerHttpInline{
 			Type: "http", Name: "squad", Url: url,
 			Headers: []sdk.HttpHeader{{Name: "Authorization", Value: "Bearer " + token}},

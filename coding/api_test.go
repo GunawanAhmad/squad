@@ -11,16 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"squad/store"
 )
 
 func apiRig(t *testing.T) (*API, string, http.Handler, *rig) {
 	t.Helper()
 	r := newRig(t)
 	home := t.TempDir()
-	a := &API{Store: r.db, Engine: r.e, Home: home, AgentHome: filepath.Join(home, "squad", "agent-home"),
-		Policy: func(p store.CodeProject) SrtSettings { return Policy(PolicyInput{Home: home, Folder: p.Path}) }}
+	a := &API{Store: r.db, Engine: r.e, Home: home, AgentHome: filepath.Join(home, "squad", "agent-home")}
 	mux := http.NewServeMux()
 	a.Routes(mux)
 	return a, home, mux, r
@@ -227,7 +224,7 @@ func TestSetAutoApprove(t *testing.T) {
 func TestStatusReportsBothAgents(t *testing.T) {
 	a, _, _, _ := apiRig(t)
 	a.Status = func(context.Context) StatusInfo {
-		return StatusInfo{Srt: true, Claude: AgentStatus{SignedIn: true}}
+		return StatusInfo{Claude: AgentStatus{SignedIn: true}}
 	}
 	mux := http.NewServeMux()
 	a.Routes(mux)

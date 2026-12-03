@@ -26,56 +26,10 @@ var openCodeBuiltinTools = []string{
 	"todowrite", "webfetch", "websearch",
 }
 
-// ClaudeSettingsFile is the coding home's Claude Code settings, relative to
-// the home. The sandbox makes it read-only: it is the one settings source a
-// coding session loads.
-const ClaudeSettingsFile = ".claude/settings.json"
-
-// ClaudeLockedPaths are the coding home's files Claude Code reads at start
-// that decide what it does: its settings and its user instructions. The host
-// writes them on every start and the sandbox makes them read-only, so one
-// task can't steer the next, in any project.
-var ClaudeLockedPaths = []string{ClaudeSettingsFile, ".claude/CLAUDE.md", ".claude/rules"}
-
-// claudeCodeSettings are a coding home's settings: no memory of its own, no
-// hooks, no bypass or auto mode, and file tools kept to the working folder.
-// The block settings are permissions keys: as session options they're ignored.
-var claudeCodeSettings = map[string]any{
-	"autoMemoryEnabled": false,
-	"disableAllHooks":   true,
-	"permissions": map[string]any{
-		"disableBypassPermissionsMode":         "disable",
-		"disableAutoMode":                      "disable",
-		"blockReadsOutsideWorkingDirectories":  true,
-		"blockWritesOutsideWorkingDirectories": true,
-	},
-}
-
-// ClaudeCodeEnv is the environment a coding Claude gets on top of HOME, PATH
-// and git's identity: no traffic beyond the model API, no self-updates.
+// ClaudeCodeEnv is the environment a coding Claude gets on top of the user's
+// own: no traffic beyond the model API, no self-updates.
 func ClaudeCodeEnv() []string {
 	return []string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"}
-}
-
-// writeClaudeCodeHome writes the coding home's settings and resets its user
-// instructions (an empty CLAUDE.md, an empty rules folder), creating it if
-// needed. Each must exist before the sandbox starts, so it can be locked.
-func writeClaudeCodeHome(home string) error {
-	dir := filepath.Join(home, ".claude")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("acp: claude code home: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), nil, 0o644); err != nil {
-		return fmt.Errorf("acp: claude code home: %w", err)
-	}
-	rules := filepath.Join(dir, "rules")
-	if err := os.RemoveAll(rules); err != nil {
-		return fmt.Errorf("acp: claude code home: %w", err)
-	}
-	if err := os.Mkdir(rules, 0o755); err != nil {
-		return fmt.Errorf("acp: claude code home: %w", err)
-	}
-	return writeJSON(filepath.Join(home, ClaudeSettingsFile), claudeCodeSettings)
 }
 
 // writeClaudeHome writes .claude/settings.json, creating the home if needed.
@@ -120,21 +74,9 @@ var openCodeCodePermission = map[string]string{
 	"edit": "allow", "bash": "ask", "webfetch": "deny", "external_directory": "deny",
 }
 
-// writeOpenCodeCodeHome writes the coding home's opencode.json with the
-// squad-code agent. It never prunes sessions: tasks resume them.
-func writeOpenCodeCodeHome(home string) error {
-	dir := filepath.Join(home, ".config", "opencode")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("acp: opencode code home: %w", err)
-	}
-	return writeJSON(filepath.Join(dir, "opencode.json"), openCodeCodeConfig())
-}
-
-// CodeConfigEnv carries the coding agent's rules in the environment, which
-// the sandboxed agent can't edit. OpenCode merges a project opencode.json and
-// the home's opencode.jsonc over the home's file, and both are folders the
-// agent may write; the inline config wins over both, and project config is
-// off.
+// CodeConfigEnv carries the coding agent's rules in the environment. OpenCode
+// merges a project opencode.json and the home's opencode.jsonc over the home's
+// file; the inline config wins over both, and project config is off.
 func CodeConfigEnv() []string {
 	b, _ := json.Marshal(openCodeCodeConfig())
 	return []string{"OPENCODE_CONFIG_CONTENT=" + string(b), "OPENCODE_DISABLE_PROJECT_CONFIG=1"}

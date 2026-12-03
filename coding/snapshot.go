@@ -158,7 +158,7 @@ func (s *Shadow) onDisk(ctx context.Context, path string) (string, error) {
 
 // insideTree reports whether path's parent folder, with every link resolved,
 // is still inside the folder: the agent may have swapped a folder for a link
-// pointing elsewhere, and undo runs outside the sandbox.
+// pointing elsewhere, and undo must not follow it out.
 func (s *Shadow) insideTree(path string) bool {
 	root, err := filepath.EvalSymlinks(s.WorkTree)
 	if err != nil {

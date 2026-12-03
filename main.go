@@ -144,8 +144,8 @@ func main() {
 	}
 	engine := &daily.Engine{Store: db, Runner: turns, Now: runner.Now, Setting: settings, Daily: dailyAgent}
 
-	// Coding tasks: each open task gets its own OpenCode process inside srt,
-	// in agent-home/opencode-code, sessions resumed across turns.
+	// Coding tasks: each open task gets its own agent process, run like the
+	// user's terminal, sessions resumed across turns.
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		log.Fatal(err)
@@ -156,16 +156,13 @@ func main() {
 			opencodeBin = real
 		}
 	}
-	sandbox := coding.Sandbox{
-		UserHome: userHome, AgentHome: home, OpenCode: opencodeBin,
+	launcher := coding.Launcher{
+		UserHome: userHome, UserEnv: os.Environ(), OpenCode: opencodeBin,
 		ClaudeACP: filepath.Join(home, "npm", "node_modules", ".bin", "claude-agent-acp"),
-		PathEnv:   os.Getenv("PATH"), Tools: agentSet.Tools,
-		// Claude: the model API, and platform.claude.com where a signed-in
-		// subscription refreshes its token (the Claude spike).
-		LLMHosts: map[string][]string{"opencode": {"opencode.ai"}, "claude": {"api.anthropic.com", "platform.claude.com"}},
+		Tools:     agentSet.Tools,
 	}
 	codingEngine := &coding.Engine{
-		Store: db, Runner: turns, Tools: toolRegistry, NewAgent: sandbox.NewAgent,
+		Store: db, Runner: turns, Tools: toolRegistry, NewAgent: launcher.NewAgent,
 		ShadowDir: filepath.Join(home, "shadow"), IdleStop: 15 * time.Minute,
 	}
 	if err := codingEngine.Recover(context.Background()); err != nil {
@@ -194,9 +191,7 @@ func main() {
 	api.Routes(mux)
 	(&coding.API{
 		Store: db, Engine: codingEngine, Home: userHome, AgentHome: home,
-		// The read list shows the folder and toolchains; they're the same for both agents.
-		Policy: func(p store.CodeProject) coding.SrtSettings { return sandbox.Policy(p, "opencode") },
-		Status: sandbox.Status,
+		Status: launcher.Status,
 	}).Routes(mux)
 	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 

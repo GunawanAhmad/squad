@@ -22,13 +22,11 @@ type API struct {
 	Engine    *Engine
 	Home      string                               // the user's home: projects and browsing stay inside it
 	AgentHome string                               // agent-home: never a project
-	Policy    func(store.CodeProject) SrtSettings  // the sandbox a task in the project gets
 	Status    func(ctx context.Context) StatusInfo // nil: unknown
 }
 
-// StatusInfo is whether coding can run: the coding home signed in, srt there.
+// StatusInfo is whether coding can run: each agent signed in.
 type StatusInfo struct {
-	Srt      bool        `json:"srt"`
 	OpenCode AgentStatus `json:"opencode"`
 	Claude   AgentStatus `json:"claude"`
 }
@@ -36,7 +34,7 @@ type StatusInfo struct {
 // AgentStatus is one coding agent's sign-in.
 type AgentStatus struct {
 	SignedIn bool   `json:"signedIn"`
-	SignIn   string `json:"signIn"` // the command that signs its coding home in
+	SignIn   string `json:"signIn"` // the command that signs the agent in
 }
 
 func (a *API) Routes(mux *http.ServeMux) {
@@ -44,7 +42,6 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/coding/projects", a.handleAddProject)
 	mux.HandleFunc("PATCH /api/coding/projects/{id}", a.handleSetProject)
 	mux.HandleFunc("DELETE /api/coding/projects/{id}", a.handleRemoveProject)
-	mux.HandleFunc("GET /api/coding/projects/{id}/policy", a.handlePolicy)
 	mux.HandleFunc("GET /api/coding/dirs", a.handleDirs)
 	mux.HandleFunc("GET /api/coding/tasks/open", a.handleOpenTask)
 	mux.HandleFunc("GET /api/coding/tasks/{id}", a.handleTask)
@@ -212,19 +209,6 @@ func (a *API) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (a *API) handlePolicy(w http.ResponseWriter, r *http.Request) {
-	id, ok := httpx.PathInt(w, r)
-	if !ok {
-		return
-	}
-	p, err := a.Store.GetCodeProject(r.Context(), id)
-	if err != nil {
-		httpx.RecordError(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"read": ReadList(a.Policy(p))})
 }
 
 // handleDirs lists the folders in a folder, for the folder browser: names

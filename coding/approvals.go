@@ -26,7 +26,7 @@ const (
 //  1. an edit whose every location is inside the folder runs;
 //  2. a command the user allowed for this task, word for word, runs;
 //  3. in auto mode (a project setting, read on every request) everything runs:
-//     the sandbox still bounds it and the turn can be undone;
+//     the coder has the user's own access, and the turn can be undone;
 //  4. anything else waits for the user, until the turn stops.
 //
 // Only one-time answers are given (acp turns anything else into a reject).

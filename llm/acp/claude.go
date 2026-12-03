@@ -93,11 +93,9 @@ func claudeTaskMeta() sdk.Meta {
 			"disallowedTools": off,
 			"allowedTools":    []string{"mcp__squad__*"},
 			"strictMcpConfig": true,
-			// Only the coding home's settings, which the sandbox locks: a
-			// project's .claude/settings.json can't allow commands or add hooks.
-			// The block-outside-folder rules are permissions settings, in the
-			// locked settings file (claudeCodeSettings).
-			"settingSources":                  []string{"user"},
+			// The user's own setup, as in their terminal: their ~/.claude
+			// (user), the project's .claude (project) and its local settings.
+			"settingSources":                  []string{"user", "project", "local"},
 			"allowDangerouslySkipPermissions": false,
 		},
 	}})
@@ -107,11 +105,11 @@ func claudeTaskMeta() sdk.Meta {
 // claudeTaskFlavor is Claude Code as a coding agent: its own coding prompt
 // (no override; the persona goes in the first prompt), edits accepted, and
 // sessions kept for resume.
-func claudeTaskFlavor(home string) flavor {
+func claudeTaskFlavor() flavor {
 	f := claudeFlavor
 	f.mode = "acceptEdits"
 	f.cleanup = nil
-	f.missing = fmt.Sprintf("HOME=%s claude auth login", home)
+	f.missing = "claude auth login"
 	f.prompt = openCodeFlavor.prompt
 	f.newSession = func(cwd, _ string, mcp []sdk.McpServer) sdk.NewSessionRequest {
 		return sdk.NewSessionRequest{Cwd: cwd, McpServers: mcp, Meta: claudeTaskMeta()}

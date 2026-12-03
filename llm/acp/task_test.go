@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -202,17 +201,13 @@ func TestTaskToolCallReachesCurrentTurn(t *testing.T) {
 	a.configOptions = modelOptions("a")
 	a.onPrompt = func(ctx context.Context, a *fakeAgent, req sdk.PromptRequest) (sdk.PromptResponse, error) {
 		url, token := a.mcpFor(req.SessionId)
-		if !strings.Contains(url, "localhost") {
-			return sdk.PromptResponse{}, errors.New("mcp url does not use the tool host: " + url)
-		}
 		a.toolCall(req.SessionId, "echo")
-		url = strings.Replace(url, "localhost", "127.0.0.1", 1)
 		if _, _, err := a.callMCP(ctx, url, token, "echo", map[string]any{}); err != nil {
 			return sdk.PromptResponse{}, err
 		}
 		return sdk.PromptResponse{StopReason: sdk.StopReasonEndTurn}, nil
 	}
-	m := newTestTask(t, a, TaskConfig{ToolHost: "localhost"})
+	m := newTestTask(t, a, TaskConfig{})
 	ctx := context.Background()
 	if err := m.Open(ctx, echoSpec()); err != nil {
 		t.Fatal(err)
@@ -337,13 +332,40 @@ func TestTaskForwardsUpdates(t *testing.T) {
 	}
 }
 
-func TestTaskCodeHomeConfig(t *testing.T) {
-	a := newFakeAgent(sdk.McpCapabilities{Http: true})
-	home := t.TempDir()
-	newTestTask(t, a, TaskConfig{Home: home})
-	raw, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
-	if err != nil {
-		t.Fatal(err)
+func TestTaskWritesNothingIntoHome(t *testing.T) {
+	build := map[string]func(*testing.T, *fakeAgent, TaskConfig) *TaskModel{
+		"opencode": newTestTask,
+		"claude":   newClaudeTask,
+	}
+	for agent, newTask := range build {
+		t.Run(agent, func(t *testing.T) {
+			a := newFakeAgent(sdk.McpCapabilities{Http: true})
+			a.configOptions = modelOptions("a")
+			home := t.TempDir()
+			m := newTask(t, a, TaskConfig{Home: home})
+			if err := m.Open(context.Background(), echoSpec()); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("a task start wrote into the user's home: %v", entries)
+			}
+		})
+	}
+}
+
+func TestCodeConfigEnvAgent(t *testing.T) {
+	var raw string
+	for _, kv := range CodeConfigEnv() {
+		if v, ok := strings.CutPrefix(kv, "OPENCODE_CONFIG_CONTENT="); ok {
+			raw = v
+		}
+	}
+	if raw == "" {
+		t.Fatal("CodeConfigEnv carries no OPENCODE_CONFIG_CONTENT")
 	}
 	var cfg struct {
 		Agent map[string]struct {
@@ -351,7 +373,7 @@ func TestTaskCodeHomeConfig(t *testing.T) {
 			Tools      map[string]bool   `json:"tools"`
 		} `json:"agent"`
 	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatal(err)
 	}
 	code, ok := cfg.Agent["squad-code"]
