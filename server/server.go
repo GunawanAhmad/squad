@@ -29,9 +29,11 @@ type apiStore interface {
 	GetConversation(ctx context.Context, id string) (store.Conversation, error)
 	ListConversations(ctx context.Context, characterID string, limit int) ([]store.Conversation, error)
 	Messages(ctx context.Context, conversationID string, after int64, limit int) ([]store.Message, error)
-	CreateRoom(ctx context.Context, name string, members []string) (store.Room, error)
+	CreateRoom(ctx context.Context, name, kind string, members []string) (store.Room, error)
 	GetRoom(ctx context.Context, id string) (store.Room, error)
-	ListRooms(ctx context.Context) ([]store.Room, error)
+	ListRooms(ctx context.Context, kind string) ([]store.Room, error)
+	AddRoomMember(ctx context.Context, roomID, characterID string) (store.Room, error)
+	RemoveRoomMember(ctx context.Context, roomID, characterID string) (store.Room, error)
 	NewRoomSession(ctx context.Context, id string) (store.Room, error)
 	RenameRoom(ctx context.Context, id, name string) (store.Room, error)
 	DeleteRoom(ctx context.Context, id string) error

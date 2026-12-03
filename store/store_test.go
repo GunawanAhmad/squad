@@ -115,7 +115,7 @@ func TestConversationsAndMessages(t *testing.T) {
 	}
 
 	// A room copy is the character's view of a group chat, never one of its own threads.
-	if _, err := s.CreateRoom(ctx, "office", []string{"ria", "socrates"}); err != nil {
+	if _, err := s.CreateRoom(ctx, "office", store.RoomSocial, []string{"ria", "socrates"}); err != nil {
 		t.Fatal(err)
 	}
 	list, err = s.ListConversations(ctx, "ria", 10)
@@ -191,7 +191,7 @@ func TestSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != 12 {
-		t.Fatalf("schema version = %d, want 12", v)
+	if v != 13 {
+		t.Fatalf("schema version = %d, want 13", v)
 	}
 }

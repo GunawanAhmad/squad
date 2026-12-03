@@ -13,6 +13,7 @@ import (
 	"squad/llm"
 	"squad/llm/acp"
 	"squad/runner"
+	"squad/store"
 	"squad/tools"
 )
 
@@ -176,13 +177,13 @@ func TestEditAndDeleteCustomCharacter(t *testing.T) {
 	}
 
 	// A character in a room can't be deleted out from under it.
-	if _, err := s.db.CreateRoom(context.Background(), "office", []string{"mara", "pip"}); err != nil {
+	if _, err := s.db.CreateRoom(context.Background(), "office", store.RoomSocial, []string{"mara", "pip"}); err != nil {
 		t.Fatal(err)
 	}
 	if w := doJSON(t, h, "DELETE", "/api/characters/mara", ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "office") {
 		t.Fatalf("delete while in a room: %d %s", w.Code, w.Body)
 	}
-	rooms, _ := s.db.ListRooms(context.Background())
+	rooms, _ := s.db.ListRooms(context.Background(), "")
 	_ = s.db.DeleteRoom(context.Background(), rooms[0].ID)
 	if w := doJSON(t, h, "DELETE", "/api/characters/mara", ""); w.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", w.Code, w.Body)

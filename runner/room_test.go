@@ -83,7 +83,7 @@ func TestRoomTurnEveryUserMentionSpeaks(t *testing.T) {
 
 func roomFixture(t *testing.T, db *store.Store, fake *llm.Fake, members ...string) (*Runner, store.Room, []Member) {
 	t.Helper()
-	r, err := db.CreateRoom(context.Background(), "office", members)
+	r, err := db.CreateRoom(context.Background(), "office", store.RoomSocial, members)
 	if err != nil {
 		t.Fatal(err)
 	}

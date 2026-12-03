@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"squad/store"
@@ -13,7 +14,7 @@ func TestCreateRoomMakesOneCopyPerMember(t *testing.T) {
 	db := storetest.New(t)
 	ctx := context.Background()
 
-	r, err := db.CreateRoom(ctx, "office", []string{"socrates", "ria"})
+	r, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestNewRoomSession(t *testing.T) {
 	db := storetest.New(t)
 	ctx := context.Background()
 
-	r, err := db.CreateRoom(ctx, "office", []string{"socrates", "ria"})
+	r, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +178,7 @@ func TestNewRoomSession(t *testing.T) {
 func TestRenameAndDeleteRoom(t *testing.T) {
 	db := storetest.New(t)
 	ctx := context.Background()
-	r, err := db.CreateRoom(ctx, "office", []string{"socrates", "ria"})
+	r, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestRenameAndDeleteRoom(t *testing.T) {
 	if _, err := db.GetRoom(ctx, r.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("get deleted: %v", err)
 	}
-	if list, _ := db.ListRooms(ctx); len(list) != 0 {
+	if list, _ := db.ListRooms(ctx, ""); len(list) != 0 {
 		t.Fatalf("deleted room listed: %+v", list)
 	}
 	if _, err := db.NewRoomSession(ctx, r.ID); !errors.Is(err, store.ErrNotFound) {
@@ -203,5 +204,147 @@ func TestRenameAndDeleteRoom(t *testing.T) {
 	// Members keep their copies: what was said there stays in their memory.
 	if _, err := db.GetConversation(ctx, r.ConversationID("ria")); err != nil {
 		t.Fatalf("member copy gone: %v", err)
+	}
+}
+
+// A newcomer joins with an empty copy: nothing said before it joined is
+// copied to it.
+func TestInviteStartsAnEmptyCopy(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	r, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range append(append([]string(nil), r.Members...), "me") {
+		if _, err := db.AddMessage(ctx, store.Message{ConversationID: r.ConversationID(p), Role: "user", Content: "before dev"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := db.AddRoomMember(ctx, r.ID, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.Members, " ") != "socrates ria dev" {
+		t.Fatalf("members: %v", got.Members)
+	}
+	if _, err := db.GetConversation(ctx, got.ConversationID("dev")); err != nil {
+		t.Fatalf("dev's copy: %v", err)
+	}
+	msgs, err := db.Messages(ctx, got.ConversationID("dev"), 0, 0)
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("dev's copy has %d messages, %v (want none)", len(msgs), err)
+	}
+}
+
+// Removing a member sets left_at and deletes nothing: it keeps what it heard.
+func TestRemoveKeepsCopy(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	r, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria", "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddMessage(ctx, store.Message{ConversationID: r.ConversationID("ria"), Role: "user", Content: "heard this"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := db.RemoveRoomMember(ctx, r.ID, "ria")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.Members, " ") != "socrates dev" {
+		t.Fatalf("members: %v", got.Members)
+	}
+	msgs, err := db.Messages(ctx, r.ConversationID("ria"), 0, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Content != "heard this" {
+		t.Fatalf("ria's copy: %+v, %v", msgs, err)
+	}
+}
+
+// Re-inviting in the same session keeps the old copy instead of starting over.
+func TestRejoinSameSessionKeepsOldCopy(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	r, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria", "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddMessage(ctx, store.Message{ConversationID: r.ConversationID("dev"), Role: "user", Content: "before leaving"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RemoveRoomMember(ctx, r.ID, "dev"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := db.AddRoomMember(ctx, r.ID, "dev")
+	if err != nil {
+		t.Fatalf("re-invite: %v", err)
+	}
+	if strings.Join(got.Members, " ") != "socrates ria dev" {
+		t.Fatalf("members: %v", got.Members)
+	}
+	msgs, err := db.Messages(ctx, r.ConversationID("dev"), 0, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Content != "before leaving" {
+		t.Fatalf("dev's copy: %+v, %v", msgs, err)
+	}
+	// Re-inviting an current member is a no-op.
+	again, err := db.AddRoomMember(ctx, r.ID, "dev")
+	if err != nil || strings.Join(again.Members, " ") != "socrates ria dev" {
+		t.Fatalf("second invite: %+v, %v", again, err)
+	}
+}
+
+func TestRoomMinimums(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+
+	social, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RemoveRoomMember(ctx, social.ID, "ria"); !errors.Is(err, store.ErrTooFewMembers) {
+		t.Fatalf("social room under two: %v (want ErrTooFewMembers)", err)
+	}
+	if got, _ := db.GetRoom(ctx, social.ID); len(got.Members) != 2 {
+		t.Fatalf("a refused remove changed the members: %v", got.Members)
+	}
+	if _, err := db.RemoveRoomMember(ctx, social.ID, "nobody"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("removing a non-member: %v (want ErrNotFound)", err)
+	}
+
+	project, err := db.CreateRoom(ctx, "shop", store.RoomProject, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RemoveRoomMember(ctx, project.ID, "dev"); !errors.Is(err, store.ErrTooFewMembers) {
+		t.Fatalf("project room without its coder: %v (want ErrTooFewMembers)", err)
+	}
+}
+
+func TestListRoomsByKind(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	social, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"socrates", "ria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := db.CreateRoom(ctx, "shop", store.RoomProject, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	socialRooms, err := db.ListRooms(ctx, store.RoomSocial)
+	if err != nil || len(socialRooms) != 1 || socialRooms[0].ID != social.ID || socialRooms[0].Kind != store.RoomSocial {
+		t.Fatalf("social rooms: %+v, %v", socialRooms, err)
+	}
+	all, err := db.ListRooms(ctx, "")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("all rooms: %+v, %v", all, err)
+	}
+	projectRooms, err := db.ListRooms(ctx, store.RoomProject)
+	if err != nil || len(projectRooms) != 1 || projectRooms[0].ID != project.ID {
+		t.Fatalf("project rooms: %+v, %v", projectRooms, err)
 	}
 }

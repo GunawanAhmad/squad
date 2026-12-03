@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"squad/character"
+	"squad/store"
 )
 
 func TestMarketplaceInstallAndUninstall(t *testing.T) {
@@ -48,13 +49,13 @@ func TestMarketplaceInstallAndUninstall(t *testing.T) {
 		t.Fatalf("delete an installed agent: %d (uninstall instead)", w.Code)
 	}
 
-	if _, err := s.db.CreateRoom(context.Background(), "desk", []string{"helper", "pip"}); err != nil {
+	if _, err := s.db.CreateRoom(context.Background(), "desk", store.RoomSocial, []string{"helper", "pip"}); err != nil {
 		t.Fatal(err)
 	}
 	if w := doJSON(t, h, "DELETE", "/api/marketplace/helper", ""); w.Code != http.StatusConflict {
 		t.Fatalf("uninstall while in a room: %d", w.Code)
 	}
-	room, _ := s.db.ListRooms(context.Background())
+	room, _ := s.db.ListRooms(context.Background(), "")
 	if err := s.db.DeleteRoom(context.Background(), room[0].ID); err != nil {
 		t.Fatal(err)
 	}

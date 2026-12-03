@@ -37,10 +37,13 @@ func newMemStore() *memStore {
 	return &memStore{convs: map[string]store.Conversation{}, rooms: map[string]store.Room{}}
 }
 
-func (m *memStore) CreateRoom(_ context.Context, name string, members []string) (store.Room, error) {
+func (m *memStore) CreateRoom(_ context.Context, name, kind string, members []string) (store.Room, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r := store.Room{ID: fmt.Sprintf("%08x", len(m.rooms)+1), Name: name, Members: members, CreatedAt: time.Now()}
+	if kind == "" {
+		kind = store.RoomSocial
+	}
+	r := store.Room{ID: fmt.Sprintf("%08x", len(m.rooms)+1), Name: name, Kind: kind, Members: append([]string(nil), members...), CreatedAt: time.Now()}
 	m.rooms[r.ID] = r
 	for _, p := range append(append([]string(nil), members...), "me") {
 		id := r.ConversationID(p)
@@ -97,15 +100,67 @@ func (m *memStore) DeleteRoom(_ context.Context, id string) error {
 	return nil
 }
 
-func (m *memStore) ListRooms(_ context.Context) ([]store.Room, error) {
+func (m *memStore) ListRooms(_ context.Context, kind string) ([]store.Room, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []store.Room
 	for _, r := range m.rooms {
+		if kind != "" && r.Kind != kind {
+			continue
+		}
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
+}
+
+func (m *memStore) AddRoomMember(_ context.Context, roomID, characterID string) (store.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rooms[roomID]
+	if !ok {
+		return store.Room{}, store.ErrNotFound
+	}
+	for _, id := range r.Members {
+		if id == characterID {
+			return r, nil
+		}
+	}
+	r.Members = append(r.Members, characterID)
+	m.rooms[roomID] = r
+	cid := r.ConversationID(characterID)
+	if _, ok := m.convs[cid]; !ok {
+		m.convs[cid] = store.Conversation{ID: cid, CharacterID: characterID, CreatedAt: r.CreatedAt, UpdatedAt: r.CreatedAt}
+	}
+	return r, nil
+}
+
+func (m *memStore) RemoveRoomMember(_ context.Context, roomID, characterID string) (store.Room, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.rooms[roomID]
+	if !ok {
+		return store.Room{}, store.ErrNotFound
+	}
+	at := -1
+	for i, id := range r.Members {
+		if id == characterID {
+			at = i
+		}
+	}
+	if at < 0 {
+		return store.Room{}, store.ErrNotFound
+	}
+	minimum := 2
+	if r.Kind == store.RoomProject {
+		minimum = 1
+	}
+	if len(r.Members)-1 < minimum {
+		return store.Room{}, store.ErrTooFewMembers
+	}
+	r.Members = append(r.Members[:at], r.Members[at+1:]...)
+	m.rooms[roomID] = r
+	return r, nil
 }
 
 func (m *memStore) CreateConversation(_ context.Context, c store.Conversation) (store.Conversation, error) {

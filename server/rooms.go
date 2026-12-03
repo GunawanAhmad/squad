@@ -59,7 +59,7 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	room, err := s.db.CreateRoom(r.Context(), name, members)
+	room, err := s.db.CreateRoom(r.Context(), name, store.RoomSocial, members)
 	if err != nil {
 		serverError(w, "create room", err)
 		return
@@ -68,7 +68,7 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
-	rooms, err := s.db.ListRooms(r.Context())
+	rooms, err := s.db.ListRooms(r.Context(), store.RoomSocial)
 	if err != nil {
 		serverError(w, "list rooms", err)
 		return

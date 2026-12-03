@@ -258,7 +258,7 @@ func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {
 // notInRooms refuses, writing the error itself, to take out a character that
 // a room still lists as a member.
 func (s *Server) notInRooms(w http.ResponseWriter, r *http.Request, c character.Character, fix string) bool {
-	rooms, err := s.db.ListRooms(r.Context())
+	rooms, err := s.db.ListRooms(r.Context(), "")
 	if err != nil {
 		serverError(w, "list rooms", err)
 		return false
