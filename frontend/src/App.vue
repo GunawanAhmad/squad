@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api } from './api';
+import { getNeeds } from './board';
 import { readable } from './color';
 import { askNotify, daily, startDaily } from './daily';
 import { theme, toggleTheme } from './theme';
@@ -32,6 +33,8 @@ const currentRoom = ref<Room | null>(null);
 const currentProjectId = ref(0);
 const currentTaskId = ref(0);
 const memoryId = ref('');
+const needs = ref(0);
+let needsTimer = 0;
 const conversation = ref(''); // the chat's open thread, as the URL shows it
 const chatKey = ref(0); // a new key opens a fresh chat: another character, or a thread from the URL
 const charDialog = ref<InstanceType<typeof AppDialog>>();
@@ -49,7 +52,7 @@ watch(theme, () => {
 const roomMembers = (r: Room) =>
   r.members.map((id) => chars.value.find((c) => c.id === id)).filter((c): c is Character => !!c);
 
-onUnmounted(() => document.removeEventListener('click', onLink));
+onUnmounted(() => { document.removeEventListener('click', onLink); clearInterval(needsTimer); });
 
 onMounted(async () => {
   try {
@@ -65,6 +68,8 @@ onMounted(async () => {
   route();
   window.addEventListener('popstate', route);
   document.addEventListener('click', onLink);
+  void refreshNeeds();
+  needsTimer = window.setInterval(() => void refreshNeeds(), 10_000);
   // The poll runs with or without a daily agent: it also drives every
   // character's day close. The daily agent may be installed later.
   startDaily(() => {
@@ -72,6 +77,16 @@ onMounted(async () => {
     if (d) pick(d);
   });
 });
+
+// The navigation's "needs you" badge: gate cards, stalled cards and cards
+// waiting on a coding approval, across every project.
+async function refreshNeeds() {
+  try {
+    needs.value = (await getNeeds()).total;
+  } catch {
+    // A closed server or a restart: the next poll retries.
+  }
+}
 
 // Every page has a URL: /, /<character>/<conversation>, /rooms/<room>,
 // /memory/<character>, /about, /models, /marketplace, /projects. The server keeps those
@@ -290,16 +305,20 @@ const notifyLabel = computed(() => ({
           <span class="side-label">Marketplace</span>
         </button>
         <button
-          v-if="chars.some((c) => c.coding)"
           type="button"
           class="side-item quiet"
-          title="Projects: folders your coders work in"
-          aria-label="Projects"
+          title="Projects: boards, cards and chats"
+          :aria-label="needs ? `Projects, ${needs} need you` : 'Projects'"
           :aria-current="screen === 'projects' ? 'page' : undefined"
           @click="go('projects')"
         >
           <span class="side-icon"><AppIcon name="grid" /></span>
           <span class="side-label">Projects</span>
+          <span
+            v-if="needs"
+            class="badge"
+            aria-hidden="true"
+          >{{ needs }}</span>
         </button>
 
         <h2 class="side-heading">

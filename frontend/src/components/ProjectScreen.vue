@@ -1,31 +1,44 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { createCard, getBoard, type Board } from '../board';
 import { ask, errorToast, toast } from '../ui';
 import {
   addProjectMember, deleteProject, getProject, listProjectTasks, removeProjectMember, updateProject,
   type Project, type ProjectTask,
 } from '../projects';
 import AppButton from './AppButton.vue';
+import AppDialog from './AppDialog.vue';
 import AppIcon from './AppIcon.vue';
 import AppSelect from './AppSelect.vue';
+import BoardView from './BoardView.vue';
+import BoardWorkflow from './BoardWorkflow.vue';
+import CardDialog from './CardDialog.vue';
 import RoomScreen from './RoomScreen.vue';
 import type { Character, Room } from '../types';
 
-// A project: its chat, and a side panel with its members, folder, auto mode
-// and tasks. A task row opens its own thread.
+// A project: Board and Chat views, plus a side panel with its members, folder
+// and tasks. A card opens its detail; a task row opens its own thread.
 const props = defineProps<{ projectId: number; chars: Character[] }>();
 const emit = defineEmits<{ openTask: [id: number]; back: []; pick: [Character] }>();
 
 const project = ref<Project | null>(null);
 const tasks = ref<ProjectTask[]>([]);
+const board = ref<Board | null>(null);
 const ready = ref(false);
+const view = ref<'board' | 'chat'>('board');
 const inviteId = ref('');
 const busy = ref(false);
+const cardId = ref(0);
+const workflow = ref<InstanceType<typeof BoardWorkflow>>();
+const newCardDialog = ref<InstanceType<typeof AppDialog>>();
+const draft = reactive({ title: '', description: '', columnId: '', assignee: '', saving: false, error: '' });
 
 const members = computed(() =>
   (project.value?.room.members ?? []).map((id) => props.chars.find((c) => c.id === id)).filter((c): c is Character => !!c),
 );
 const outsiders = computed(() => props.chars.filter((c) => !project.value?.room.members.includes(c.id)));
+const columnOptions = computed(() => (board.value?.columns ?? []).map((c) => ({ value: String(c.id), label: c.name })));
+const memberOptions = computed(() => members.value.map((c) => ({ value: c.id, label: c.name })));
 
 function coderName(id: string): string {
   return props.chars.find((c) => c.id === id)?.name ?? id;
@@ -36,9 +49,24 @@ function taskStatus(t: ProjectTask): string {
 }
 
 async function load() {
-  project.value = await getProject(props.projectId);
-  tasks.value = await listProjectTasks(props.projectId);
+  const [p, t, b] = await Promise.all([
+    getProject(props.projectId),
+    listProjectTasks(props.projectId),
+    getBoard(props.projectId),
+  ]);
+  project.value = p;
+  tasks.value = t;
+  board.value = b;
   ready.value = true;
+}
+
+async function reload() {
+  try {
+    board.value = await getBoard(props.projectId);
+    tasks.value = await listProjectTasks(props.projectId);
+  } catch (err) {
+    errorToast(err);
+  }
 }
 
 onMounted(async () => {
@@ -61,6 +89,7 @@ async function invite() {
     project.value = await addProjectMember(props.projectId, id);
     inviteId.value = '';
     toast('Invited. They join with an empty copy of the chat.');
+    await reload();
   } catch (err) {
     errorToast(err);
   } finally {
@@ -71,14 +100,14 @@ async function invite() {
 async function remove(c: Character) {
   const ok = await ask({
     title: `Remove ${c.name} from ${project.value?.name}?`,
-    body: `${c.name} keeps what it heard, and misses what is said from now on.`,
+    body: `${c.name} keeps what it heard, and misses what is said from now on. Cards assigned to them wait for you.`,
     confirm: 'Remove',
     danger: true,
   });
   if (!ok) return;
   try {
     project.value = await removeProjectMember(props.projectId, c.id);
-    tasks.value = await listProjectTasks(props.projectId);
+    await reload();
   } catch (err) {
     errorToast(err); // "A project needs at least one character."
   }
@@ -110,6 +139,37 @@ async function toggleAuto(e: Event) {
   }
 }
 
+function openNewCard() {
+  const b = board.value;
+  const col = b?.columns.find((c) => c.work) ?? b?.columns[0];
+  Object.assign(draft, {
+    title: '', description: '', columnId: col ? String(col.id) : '',
+    assignee: members.value[0]?.id ?? '', saving: false, error: '',
+  });
+  newCardDialog.value?.open();
+}
+
+async function saveNewCard() {
+  if (draft.saving || !draft.title.trim() || !draft.columnId || !draft.assignee) return;
+  draft.saving = true;
+  draft.error = '';
+  try {
+    const card = await createCard(props.projectId, {
+      title: draft.title.trim(),
+      description: draft.description,
+      columnId: Number(draft.columnId),
+      assignee: draft.assignee,
+    });
+    newCardDialog.value?.close();
+    toast(`Card #${card.id} created in ${columnOptions.value.find((c) => c.value === draft.columnId)?.label ?? 'the board'}.`);
+    await reload();
+  } catch (err) {
+    draft.error = (err as Error).message;
+  } finally {
+    draft.saving = false;
+  }
+}
+
 async function removeProject() {
   const p = project.value;
   if (!p) return;
@@ -135,21 +195,90 @@ async function removeProject() {
     v-if="project"
     class="project-screen"
   >
-    <div class="project-chat">
-      <div class="project-head">
+    <div class="project-main">
+      <header class="project-head">
         <AppButton
           variant="ghost"
           @click="emit('back')"
         >
           <AppIcon name="arrowRight" /> Projects
         </AppButton>
-      </div>
-      <RoomScreen
-        :room="project.room"
+        <h1
+          v-if="view === 'board'"
+          class="page-title project-title"
+        >
+          {{ project.name }}
+        </h1>
+        <div
+          class="tabs"
+          role="tablist"
+          aria-label="Project views"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="view === 'board'"
+            :class="{ on: view === 'board' }"
+            @click="view = 'board'"
+          >
+            Board
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="view === 'chat'"
+            :class="{ on: view === 'chat' }"
+            @click="view = 'chat'"
+          >
+            Chat
+          </button>
+        </div>
+        <span
+          v-if="board && board.needsYou > 0"
+          class="needs"
+          aria-live="polite"
+          :title="`${board.needsYou} cards need you: a gate, a stall or an approval.`"
+        >
+          Needs you: {{ board.needsYou }}
+        </span>
+        <span class="head-space" />
+        <template v-if="view === 'board'">
+          <AppButton @click="workflow?.open()">
+            Workflow
+          </AppButton>
+          <AppButton
+            variant="primary"
+            @click="openNewCard"
+          >
+            <AppIcon name="plus" /> New card
+          </AppButton>
+        </template>
+      </header>
+
+      <BoardView
+        v-if="view === 'board' && board"
+        :board="board"
         :chars="chars"
-        @updated="roomUpdated"
-        @pick="emit('pick', $event)"
+        @open-card="cardId = $event"
+        @new-card="openNewCard"
       />
+      <p
+        v-else-if="view === 'board' && !ready"
+        class="muted pad"
+      >
+        Loading the board…
+      </p>
+      <div
+        v-else-if="view === 'chat'"
+        class="project-chat"
+      >
+        <RoomScreen
+          :room="project.room"
+          :chars="chars"
+          @updated="roomUpdated"
+          @pick="emit('pick', $event)"
+        />
+      </div>
     </div>
 
     <aside
@@ -233,7 +362,7 @@ async function removeProject() {
           v-if="ready && !tasks.length"
           class="muted"
         >
-          No tasks yet. Ask a coder for a change in the project chat.
+          No tasks yet. Move a card to a coder, or ask for one in the chat.
         </p>
         <ul class="task-list">
           <li
@@ -259,6 +388,86 @@ async function removeProject() {
         </ul>
       </section>
     </aside>
+
+    <CardDialog
+      v-if="cardId"
+      :key="'card-' + cardId"
+      :card-id="cardId"
+      :chars="chars"
+      :members="members"
+      :columns="board?.columns ?? []"
+      @close="cardId = 0"
+      @changed="reload"
+      @open-task="emit('openTask', $event)"
+    />
+    <BoardWorkflow
+      ref="workflow"
+      :project-id="projectId"
+      :members="members"
+      @changed="reload"
+    />
+
+    <AppDialog
+      ref="newCardDialog"
+      title="New card"
+    >
+      <form
+        class="stack"
+        @submit.prevent="saveNewCard"
+      >
+        <label class="field">
+          <span class="label">Title</span>
+          <input
+            v-model="draft.title"
+            type="text"
+            maxlength="120"
+            placeholder="What needs doing?"
+          >
+        </label>
+        <label class="field">
+          <span class="label">Description</span>
+          <textarea
+            v-model="draft.description"
+            rows="4"
+            maxlength="20000"
+            placeholder="What the worker needs to know"
+          />
+        </label>
+        <div class="grid2">
+          <label class="field">
+            <span class="label">Assignee</span>
+            <AppSelect
+              v-model="draft.assignee"
+              :options="memberOptions"
+              aria-label="Card assignee"
+            />
+          </label>
+          <label class="field">
+            <span class="label">Column</span>
+            <AppSelect
+              v-model="draft.columnId"
+              :options="columnOptions"
+              aria-label="Card column"
+            />
+          </label>
+        </div>
+        <p
+          v-if="draft.error"
+          class="hint error"
+        >
+          {{ draft.error }}
+        </p>
+        <div class="dialog-actions">
+          <span class="muted hint">A work column starts the assignee right away.</span>
+          <AppButton
+            variant="primary"
+            :disabled="draft.saving || !draft.title.trim() || !draft.columnId || !draft.assignee"
+          >
+            {{ draft.saving ? 'Creating…' : 'Create card' }}
+          </AppButton>
+        </div>
+      </form>
+    </AppDialog>
   </section>
 </template>
 
@@ -266,9 +475,17 @@ async function removeProject() {
 @reference "../style.css";
 
 .project-screen { @apply flex-1 flex min-h-0; }
+.project-main { @apply flex-1 flex flex-col min-w-0 min-h-0; }
+.project-head { @apply flex items-center gap-2 px-3 py-1.5 border-b border-line flex-wrap; }
+.project-title { @apply mr-1; }
+.head-space { @apply flex-1; }
+.tabs { @apply flex gap-0.5 p-0.5 rounded-md border border-line; }
+.tabs button { @apply px-2.5 py-1 border-0 rounded bg-transparent text-muted text-[12.5px] cursor-pointer; }
+.tabs button.on { @apply bg-raised text-text; }
+.needs { @apply px-2 py-0.5 rounded-full border border-warn text-warn text-[11.5px]; }
 .project-chat { @apply flex-1 flex flex-col min-w-0 min-h-0; }
 .project-chat :deep(.chat-screen) { @apply flex-1 min-h-0; }
-.project-head { @apply px-4 py-1.5 border-b border-line; }
+.pad { @apply p-4; }
 .project-side { @apply flex flex-col gap-3 w-80 shrink-0 p-3 overflow-y-auto border-l border-line bg-surface; }
 .project-side .section-title { @apply m-0; }
 .side-members { @apply flex flex-col gap-1 m-0 p-0 list-none; }
@@ -282,4 +499,5 @@ async function removeProject() {
 .task-goal { @apply truncate; }
 .tag { @apply px-1.5 rounded-full border border-line text-muted text-[11px]; }
 .tag.live { @apply border-accent text-accent; }
+.grid2 { @apply grid grid-cols-2 gap-2; }
 </style>
