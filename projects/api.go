@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -48,6 +49,16 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/projects/{id}/members", a.handleAddMember)
 	mux.HandleFunc("DELETE /api/projects/{id}/members/{cid}", a.handleRemoveMember)
 	mux.HandleFunc("GET /api/projects/{id}/tasks", a.handleTasks)
+	mux.HandleFunc("GET /api/projects/{id}/board", a.handleBoard)
+	mux.HandleFunc("POST /api/projects/{id}/cards", a.handleCreateCard)
+	mux.HandleFunc("POST /api/projects/{id}/columns", a.handleCreateColumn)
+	mux.HandleFunc("POST /api/projects/{id}/columns/order", a.handleOrderColumns)
+	mux.HandleFunc("GET /api/board/needs", a.handleNeeds)
+	mux.HandleFunc("PATCH /api/board/columns/{id}", a.handleUpdateColumn)
+	mux.HandleFunc("DELETE /api/board/columns/{id}", a.handleDeleteColumn)
+	mux.HandleFunc("GET /api/cards/{id}", a.handleGetCard)
+	mux.HandleFunc("PATCH /api/cards/{id}", a.handlePatchCard)
+	mux.HandleFunc("DELETE /api/cards/{id}", a.handleDeleteCard)
 }
 
 func projectJSON(p store.Project, room store.Room) map[string]any {
@@ -316,6 +327,7 @@ func (a *API) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, "add member", err)
 		return
 	}
+	a.reconcile(r.Context(), p.ID)
 	httpx.WriteJSON(w, http.StatusOK, projectJSON(p, room))
 }
 
@@ -348,6 +360,10 @@ func (a *API) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, "remove member", err)
 		return
 	}
+	if err := a.Store.ClearColumnOwners(r.Context(), p.ID, cid); err != nil {
+		log.Printf("project %d: clearing column owners for %s: %v", p.ID, cid, err)
+	}
+	a.reconcile(r.Context(), p.ID)
 	httpx.WriteJSON(w, http.StatusOK, projectJSON(p, room))
 }
 

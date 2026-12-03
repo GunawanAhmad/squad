@@ -218,6 +218,10 @@ func (e *Engine) TaskEnded(ctx context.Context, taskID int64) (err error) {
 	if started.ToColumnID == nil {
 		return nil
 	}
+	latest, lerr := e.Store.LatestCardRunStarted(ctx, task.CardID)
+	if lerr == nil && (latest.TaskID == nil || *latest.TaskID != task.ID) {
+		return nil // a newer task or card run has the card
+	}
 	card, err := e.Store.GetCard(ctx, task.CardID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil

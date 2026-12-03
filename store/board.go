@@ -689,8 +689,8 @@ func (s *Store) StallCard(ctx context.Context, cardID int64, reason, stallCode, 
 	return card, true, tx.Commit(ctx)
 }
 
-// CancelCardRun clears a working or queued card without a result, for a user
-// move, reassignment or delete. The event keeps the reason.
+// CancelCardRun clears a working, queued or stalled card without a result, for
+// a user move, reassignment or delete. The event keeps the reason.
 func (s *Store) CancelCardRun(ctx context.Context, cardID int64, actor, note string) (Card, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -702,7 +702,7 @@ func (s *Store) CancelCardRun(ctx context.Context, cardID int64, actor, note str
 	if err != nil {
 		return Card{}, false, err
 	}
-	if card.State != "working" && card.State != "queued" {
+	if card.State != "working" && card.State != "queued" && card.State != "stalled" {
 		return card, false, tx.Commit(ctx)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -912,6 +912,22 @@ func (s *Store) LatestCardResults(ctx context.Context, projectID int64) (map[int
 		out[cardID] = r
 	}
 	return out, rows.Err()
+}
+
+// LatestCardRunStarted is the card's newest run_started event. A coding task's
+// end must not act when a newer run (after a reassignment) has the card.
+func (s *Store) LatestCardRunStarted(ctx context.Context, cardID int64) (CardEvent, error) {
+	var e CardEvent
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, card_id, kind, actor, character_id, from_column_id, to_column_id,
+			from_assignee, to_assignee, task_id, note, payload, created_at
+		FROM card_events WHERE card_id = $1 AND kind = 'run_started' ORDER BY id DESC LIMIT 1`, cardID).
+		Scan(&e.ID, &e.CardID, &e.Kind, &e.Actor, &e.CharacterID, &e.FromColumnID, &e.ToColumnID,
+			&e.FromAssignee, &e.ToAssignee, &e.TaskID, &e.Note, &e.Payload, &e.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CardEvent{}, ErrNotFound
+	}
+	return e, err
 }
 
 // LatestCardEventForTask is the last event of a kind for one task.
