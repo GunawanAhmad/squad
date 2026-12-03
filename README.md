@@ -256,9 +256,9 @@ hands the turn on, the share gate, each member's own copy as memory).
   column. The card opens a coding task in the project's folder, and the chat
   gets "Started task #N". A 1:1 chat with a coder is conversation only: asking
   for work there gets a pointer to the project chat.
-- **A card keeps every task it ran.** A send-back runs a new task the next time
-  the card reaches a coder. The card links to each task thread; it does not
-  replace the thread.
+- **A card keeps every task and run it had.** A send-back runs a new task or
+  run the next time the card reaches a worker. The card links to each task
+  thread and run; it does not replace them.
 - **Each task has its own thread** (`/tasks/N`, conversation `task:<id>`): the
   coder's messages, the task card with every edit and command, approvals, each
   turn's diff and undo. Talk about the task there; the project chat links
@@ -273,9 +273,24 @@ hands the turn on, the share gate, each member's own copy as memory).
 - **"Needs you" counts** gate cards, stalled cards, and cards waiting on a
   coding approval. The board header shows it for the project; the Projects
   item in the navigation shows it across projects. A card that cannot be
-  worked stays in its column with the reason on it ("this project has no
-  folder", "Ria can't work cards yet") and counts until you move or reassign
-  it. Until non-coding workers arrive, a non-coder assignee always stalls.
+  worked stays in its column with the reason on it (for example "this project
+  has no folder") and counts until you move or reassign it.
+- **Non-coding workers.** Any character without coding tools (a researcher, a
+  reviewer, an assistant) works a card as a **card run**: a background turn in
+  its own conversation (`card_run:<id>`), not a coding task and not a room
+  turn. It never takes the room lock, so the project chat stays responsive. It
+  sees the card's description and every earlier result, has `web_search` and
+  `fetch_url`, and ends with `finish_card(result)` or `send_back(note)`. A
+  finish writes the result and moves the card; a send-back moves it one column
+  left. A run that ends without either stalls the card with the reason and
+  waits for you. The run opens from the card; it is read-only.
+- **Reviewers read, never write.** In a project with a folder, a card run may
+  use `list_files` and `read_file` inside the project folder only (symlinks
+  resolved, no writes, no shell), and its input includes the diff of the
+  card's newest finished coding task.
+- **The upgrade retry.** Cards stalled as "can't work cards yet" in an earlier
+  build start automatically on the next reconcile. A failed run is not retried
+  automatically; you move or reassign the card.
 - **API.** `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}`,
   `POST /api/projects/{id}/members` with `{characterId}`,
   `DELETE /api/projects/{id}/members/{cid}`,
