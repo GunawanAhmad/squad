@@ -27,6 +27,7 @@ import (
 	"squad/httpx"
 	"squad/llm"
 	"squad/llm/acp"
+	"squad/projects"
 	"squad/runner"
 	"squad/server"
 	"squad/store"
@@ -189,9 +190,9 @@ func main() {
 	api := server.New(chars, db, turns, engine, closer, agentSet.Catalog)
 	api.SetCoding(codingEngine)
 	api.Routes(mux)
-	(&coding.API{
-		Store: db, Engine: codingEngine, Home: userHome, AgentHome: home,
-		Status: launcher.Status,
+	(&coding.API{Store: db, Engine: codingEngine, Status: launcher.Status}).Routes(mux)
+	(&projects.API{
+		Store: db, Roster: chars, Tasks: codingEngine, Home: userHome, AgentHome: home,
 	}).Routes(mux)
 	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 

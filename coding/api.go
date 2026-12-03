@@ -5,24 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"sort"
-	"strings"
 
 	"squad/httpx"
 	"squad/store"
 )
 
-// API serves projects, the folder browser, tasks, approvals, diffs and undo
-// under /api/coding/.
+// API serves tasks, approvals, diffs and undo under /api/coding/.
 type API struct {
-	Store     *store.Store
-	Engine    *Engine
-	Home      string                               // the user's home: projects and browsing stay inside it
-	AgentHome string                               // agent-home: never a project
-	Status    func(ctx context.Context) StatusInfo // nil: unknown
+	Store  *store.Store
+	Engine *Engine
+	Status func(ctx context.Context) StatusInfo // nil: unknown
 }
 
 // StatusInfo is whether coding can run: each agent signed in.
@@ -38,8 +30,6 @@ type AgentStatus struct {
 }
 
 func (a *API) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/coding/dirs", a.handleDirs)
-	mux.HandleFunc("GET /api/coding/tasks/open", a.handleOpenTask)
 	mux.HandleFunc("GET /api/coding/tasks/{id}", a.handleTask)
 	mux.HandleFunc("POST /api/coding/tasks/{id}/stop", a.handleStop)
 	mux.HandleFunc("POST /api/coding/tasks/{id}/close", a.handleClose)
@@ -49,105 +39,12 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/coding/turns/{id}/undo", a.handleUndo)
 	mux.HandleFunc("GET /api/coding/status", a.handleStatus)
 }
-func (a *API) resolve(raw string) (string, string) {
-	raw = strings.TrimSpace(raw)
-	if raw == "~" || strings.HasPrefix(raw, "~/") {
-		raw = filepath.Join(a.Home, strings.TrimPrefix(raw, "~"))
-	}
-	if !filepath.IsAbs(raw) {
-		return "", "Give the full path to the folder."
-	}
-	path, err := filepath.EvalSymlinks(filepath.Clean(raw))
-	if err != nil {
-		return "", "That folder doesn't exist."
-	}
-	home, err := filepath.EvalSymlinks(a.Home)
-	if err != nil {
-		return "", "The home folder can't be read."
-	}
-	if path != home && !strings.HasPrefix(path, home+string(filepath.Separator)) {
-		return "", "Only folders inside your home folder can be used."
-	}
-	return path, ""
-}
-
-func within(path, dir string) bool {
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = resolved
-	}
-	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
-}
-
-// contains reports whether dir sits inside path (or is it).
-func contains(path, dir string) bool {
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = resolved
-	}
-	return dir == path || strings.HasPrefix(dir, path+string(filepath.Separator))
-}
-
-func isGitRepo(path string) bool {
-	return exec.Command("git", "-C", path, "rev-parse", "--show-toplevel").Run() == nil
-}
-
-func (a *API) handleDirs(w http.ResponseWriter, r *http.Request) {
-	raw := r.URL.Query().Get("path")
-	if raw == "" {
-		raw = "~"
-	}
-	path, why := a.resolve(raw)
-	if why != "" {
-		http.Error(w, why, http.StatusBadRequest)
-		return
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		http.Error(w, "That folder can't be read.", http.StatusBadRequest)
-		return
-	}
-	hidden := r.URL.Query().Get("hidden") == "1"
-	type dir struct {
-		Name string `json:"name"`
-		Git  bool   `json:"git"`
-	}
-	dirs := []dir{}
-	for _, e := range entries {
-		if !hidden && strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		full := filepath.Join(path, e.Name())
-		if info, err := os.Stat(full); err != nil || !info.IsDir() {
-			continue
-		}
-		_, gitErr := os.Stat(filepath.Join(full, ".git"))
-		dirs = append(dirs, dir{Name: e.Name(), Git: gitErr == nil})
-	}
-	sort.Slice(dirs, func(i, j int) bool { return strings.ToLower(dirs[i].Name) < strings.ToLower(dirs[j].Name) })
-	parent := filepath.Dir(path)
-	if home, _ := filepath.EvalSymlinks(a.Home); path == home {
-		parent = ""
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"path": path, "parent": parent, "dirs": dirs})
-}
-
 func taskJSON(t store.CodeTask) map[string]any {
 	return map[string]any{
 		"id": t.ID, "goal": t.Goal, "mode": t.Mode, "projectId": t.ProjectID, "status": t.Status,
 		"summary": t.Summary, "createdAt": t.CreatedAt,
+		"conversationId": t.ConversationID, "characterId": t.CharacterID,
 	}
-}
-
-func (a *API) handleOpenTask(w http.ResponseWriter, r *http.Request) {
-	task, err := a.Store.OpenCodeTask(r.Context(), r.URL.Query().Get("conversation"))
-	if errors.Is(err, store.ErrNotFound) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err != nil {
-		httpx.ServerError(w, "open task", err)
-		return
-	}
-	a.writeTask(w, r, task)
 }
 
 // handleTask is one task in any state: a chat that reopened mid-turn follows

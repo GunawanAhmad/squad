@@ -1,0 +1,367 @@
+// Package projects serves the office projects: a room, an optional folder,
+// its members and tasks, and the folder browser.
+package projects
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"squad/character"
+	"squad/httpx"
+	"squad/store"
+)
+
+// maxRoomName matches the rooms.name CHECK in the migration.
+const maxRoomName = 60
+
+// API serves /api/projects/ and the folder browser.
+type API struct {
+	Store  *store.Store
+	Roster *character.Roster
+	Tasks  TaskCloser
+	Home   string // the user's home: projects and browsing stay inside it
+	// AgentHome is agent-home: never a project, and a project may not contain
+	// it. Empty means no check.
+	AgentHome string
+}
+
+// TaskCloser ends a task (the coding engine satisfies it).
+type TaskCloser interface {
+	CloseTask(ctx context.Context, taskID int64, status string) error
+}
+
+func (a *API) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/projects", a.handleList)
+	mux.HandleFunc("POST /api/projects", a.handleCreate)
+	mux.HandleFunc("GET /api/projects/dirs", a.handleDirs)
+	mux.HandleFunc("GET /api/projects/{id}", a.handleGet)
+	mux.HandleFunc("PATCH /api/projects/{id}", a.handlePatch)
+	mux.HandleFunc("DELETE /api/projects/{id}", a.handleDelete)
+	mux.HandleFunc("POST /api/projects/{id}/members", a.handleAddMember)
+	mux.HandleFunc("DELETE /api/projects/{id}/members/{cid}", a.handleRemoveMember)
+	mux.HandleFunc("GET /api/projects/{id}/tasks", a.handleTasks)
+}
+
+func projectJSON(p store.Project, room store.Room) map[string]any {
+	return map[string]any{
+		"id": p.ID, "name": p.Name, "path": p.Path, "isGit": p.IsGit,
+		"autoApprove": p.AutoApprove, "createdAt": p.CreatedAt,
+		"room": roomJSON(room),
+	}
+}
+
+// roomJSON has the same shape as the room API's JSON, so the UI can hand it to
+// the room screen.
+func roomJSON(room store.Room) map[string]any {
+	return map[string]any{
+		"id": room.ID, "name": room.Name, "kind": room.Kind, "members": room.Members,
+		"session": room.Session, "createdAt": room.CreatedAt,
+	}
+}
+
+func taskJSON(t store.CodeTask) map[string]any {
+	return map[string]any{
+		"id": t.ID, "goal": t.Goal, "mode": t.Mode, "projectId": t.ProjectID, "status": t.Status,
+		"summary": t.Summary, "createdAt": t.CreatedAt, "conversationId": t.ConversationID,
+		"characterId": t.CharacterID,
+	}
+}
+
+func (a *API) handleList(w http.ResponseWriter, r *http.Request) {
+	list, err := a.Store.Projects(r.Context())
+	if err != nil {
+		httpx.ServerError(w, "projects", err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, p := range list {
+		room, err := a.Store.GetRoom(r.Context(), p.RoomID)
+		if err != nil {
+			httpx.ServerError(w, "project room", err)
+			return
+		}
+		out = append(out, projectJSON(p, room))
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// folder validates an optional project folder: inside home, a real folder,
+// never home itself and never the app. "" means the project has no folder.
+func (a *API) folder(raw string) (string, string) {
+	if strings.TrimSpace(raw) == "" {
+		return "", ""
+	}
+	path, why := a.resolve(raw)
+	if why != "" {
+		return "", why
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		return "", "That is not a folder."
+	}
+	home, _ := filepath.EvalSymlinks(a.Home)
+	if path == home {
+		return "", "Pick a project folder, not your whole home folder."
+	}
+	if a.AgentHome != "" && within(path, a.AgentHome) {
+		return "", "That folder belongs to the app."
+	}
+	if a.AgentHome != "" && contains(path, a.AgentHome) {
+		// agent-home holds the chat agents' homes, backups and .env: a coder
+		// working there could read or change the app itself.
+		return "", "That folder holds the app itself; pick a folder that doesn't contain it."
+	}
+	return path, ""
+}
+
+func (a *API) handleCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name    string   `json:"name"`
+		Path    string   `json:"path"`
+		Members []string `json:"members"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > maxRoomName {
+		http.Error(w, "bad name", http.StatusBadRequest)
+		return
+	}
+	members, ok := a.members(w, req.Members)
+	if !ok {
+		return
+	}
+	if len(members) == 0 {
+		http.Error(w, "a project needs at least one character", http.StatusBadRequest)
+		return
+	}
+	path, why := a.folder(req.Path)
+	if why != "" {
+		http.Error(w, why, http.StatusBadRequest)
+		return
+	}
+	p, err := a.Store.CreateProject(r.Context(), store.Project{
+		Name: name, Path: path, DefaultMode: "direct", IsGit: path != "" && isGitRepo(path),
+	}, members)
+	if errors.Is(err, store.ErrDuplicate) {
+		http.Error(w, "That folder is already a project.", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		httpx.ServerError(w, "create project", err)
+		return
+	}
+	room, err := a.Store.GetRoom(r.Context(), p.RoomID)
+	if err != nil {
+		httpx.ServerError(w, "project room", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, projectJSON(p, room))
+}
+
+// members validates and dedupes a member list, writing the error itself.
+func (a *API) members(w http.ResponseWriter, ids []string) ([]string, bool) {
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == store.UserSpeaker {
+			http.Error(w, "me cannot be a member", http.StatusBadRequest)
+			return nil, false
+		}
+		if _, ok := a.Roster.Get(id); !ok {
+			http.Error(w, "unknown character", http.StatusBadRequest)
+			return nil, false
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, true
+}
+
+// project resolves {id}, writing the error response itself.
+func (a *API) project(w http.ResponseWriter, r *http.Request) (store.Project, bool) {
+	id, ok := httpx.PathInt(w, r)
+	if !ok {
+		return store.Project{}, false
+	}
+	p, err := a.Store.GetProject(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "no such project", http.StatusNotFound)
+		return store.Project{}, false
+	}
+	if err != nil {
+		httpx.ServerError(w, "project", err)
+		return store.Project{}, false
+	}
+	return p, true
+}
+
+// writeProject reloads the project and its room, then writes the project JSON.
+func (a *API) writeProject(w http.ResponseWriter, r *http.Request, id int64, status int) {
+	p, err := a.Store.GetProject(r.Context(), id)
+	if err != nil {
+		httpx.ServerError(w, "project", err)
+		return
+	}
+	room, err := a.Store.GetRoom(r.Context(), p.RoomID)
+	if err != nil {
+		httpx.ServerError(w, "project room", err)
+		return
+	}
+	httpx.WriteJSON(w, status, projectJSON(p, room))
+}
+
+func (a *API) handleGet(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.project(w, r)
+	if !ok {
+		return
+	}
+	a.writeProject(w, r, p.ID, http.StatusOK)
+}
+
+func (a *API) handlePatch(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.project(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name        *string `json:"name"`
+		AutoApprove *bool   `json:"autoApprove"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if name == "" || utf8.RuneCountInString(name) > maxRoomName {
+			http.Error(w, "bad name", http.StatusBadRequest)
+			return
+		}
+		if _, err := a.Store.RenameProject(r.Context(), p.ID, name); err != nil {
+			httpx.RecordError(w, err)
+			return
+		}
+	}
+	if req.AutoApprove != nil {
+		if err := a.Store.SetProjectAuto(r.Context(), p.ID, *req.AutoApprove); err != nil {
+			httpx.RecordError(w, err)
+			return
+		}
+	}
+	a.writeProject(w, r, p.ID, http.StatusOK)
+}
+
+// handleDelete closes every open task and soft-deletes the project and its
+// room. Every member keeps its copy.
+func (a *API) handleDelete(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.project(w, r)
+	if !ok {
+		return
+	}
+	tasks, err := a.Store.ProjectTasks(r.Context(), p.ID)
+	if err != nil {
+		httpx.ServerError(w, "project tasks", err)
+		return
+	}
+	for _, t := range tasks {
+		if t.Status != "open" {
+			continue
+		}
+		if err := a.Tasks.CloseTask(r.Context(), t.ID, "closed"); err != nil {
+			httpx.ServerError(w, "close task", err)
+			return
+		}
+	}
+	if err := a.Store.DeleteProject(r.Context(), p.ID); err != nil {
+		httpx.RecordError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleAddMember(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.project(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		CharacterID string `json:"characterId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if _, ok := a.members(w, []string{req.CharacterID}); !ok {
+		return
+	}
+	room, err := a.Store.AddRoomMember(r.Context(), p.RoomID, req.CharacterID)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "no such project", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		httpx.ServerError(w, "add member", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, projectJSON(p, room))
+}
+
+// handleRemoveMember closes the coder's open task in the project, then takes
+// it out of the room. The character keeps its copy.
+func (a *API) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.project(w, r)
+	if !ok {
+		return
+	}
+	cid := r.PathValue("cid")
+	if task, err := a.Store.OpenProjectTask(r.Context(), p.ID, cid); err == nil {
+		if err := a.Tasks.CloseTask(r.Context(), task.ID, "closed"); err != nil {
+			httpx.ServerError(w, "close task", err)
+			return
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		httpx.ServerError(w, "open task", err)
+		return
+	}
+	room, err := a.Store.RemoveRoomMember(r.Context(), p.RoomID, cid)
+	switch {
+	case errors.Is(err, store.ErrTooFewMembers):
+		http.Error(w, "A project needs at least one character.", http.StatusConflict)
+		return
+	case errors.Is(err, store.ErrNotFound):
+		http.Error(w, "unknown member", http.StatusNotFound)
+		return
+	case err != nil:
+		httpx.ServerError(w, "remove member", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, projectJSON(p, room))
+}
+
+func (a *API) handleTasks(w http.ResponseWriter, r *http.Request) {
+	p, ok := a.project(w, r)
+	if !ok {
+		return
+	}
+	tasks, err := a.Store.ProjectTasks(r.Context(), p.ID)
+	if err != nil {
+		httpx.ServerError(w, "project tasks", err)
+		return
+	}
+	out := make([]map[string]any, 0, len(tasks))
+	for _, t := range tasks {
+		out = append(out, taskJSON(t))
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}

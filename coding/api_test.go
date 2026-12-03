@@ -2,24 +2,20 @@ package coding
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-func apiRig(t *testing.T) (*API, string, http.Handler, *rig) {
+func apiRig(t *testing.T) (*API, http.Handler, *rig) {
 	t.Helper()
 	r := newRig(t)
-	home := t.TempDir()
-	a := &API{Store: r.db, Engine: r.e, Home: home, AgentHome: filepath.Join(home, "squad", "agent-home")}
+	a := &API{Store: r.db, Engine: r.e}
 	mux := http.NewServeMux()
 	a.Routes(mux)
-	return a, home, mux, r
+	return a, mux, r
 }
 
 func call(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -35,49 +31,8 @@ func call(t *testing.T, h http.Handler, method, path, body string) *httptest.Res
 	return w
 }
 
-func mkdir(t *testing.T, path string) string {
-	t.Helper()
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func TestDirsListsFoldersOnly(t *testing.T) {
-	_, home, h, _ := apiRig(t)
-	root := mkdir(t, filepath.Join(home, "code"))
-	mkdir(t, filepath.Join(root, "a", ".git"))
-	mkdir(t, filepath.Join(root, ".hidden"))
-	write(t, root, "f.txt", "x")
-	var got struct {
-		Path string `json:"path"`
-		Dirs []struct {
-			Name string `json:"name"`
-			Git  bool   `json:"git"`
-		} `json:"dirs"`
-	}
-	w := call(t, h, "GET", "/api/coding/dirs?path=~/code", "")
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("%v: %s", err, w.Body)
-	}
-	if len(got.Dirs) != 1 || got.Dirs[0].Name != "a" || !got.Dirs[0].Git {
-		t.Fatalf("dirs: %+v", got.Dirs)
-	}
-	w = call(t, h, "GET", "/api/coding/dirs?path=~/code&hidden=1", "")
-	if !strings.Contains(w.Body.String(), `".hidden"`) || strings.Contains(w.Body.String(), "f.txt") {
-		t.Fatalf("hidden=1: %s", w.Body)
-	}
-}
-
-func TestDirsOutsideHome(t *testing.T) {
-	_, _, h, _ := apiRig(t)
-	if w := call(t, h, "GET", "/api/coding/dirs?path=/etc", ""); w.Code != http.StatusBadRequest {
-		t.Fatalf("dirs /etc: %d %s", w.Code, w.Body)
-	}
-}
-
 func TestUndoOutOfOrderIs409(t *testing.T) {
-	_, _, h, r := apiRig(t)
+	_, h, r := apiRig(t)
 	ctx := context.Background()
 	var ids []int64
 	for i := 0; i < 2; i++ {
@@ -97,30 +52,16 @@ func TestUndoOutOfOrderIs409(t *testing.T) {
 }
 
 func TestDecideUnknownApprovalIs404(t *testing.T) {
-	_, _, h, _ := apiRig(t)
+	_, h, _ := apiRig(t)
 	if w := call(t, h, "POST", "/api/coding/approvals/999", `{"choice":"allow"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("decide: %d %s", w.Code, w.Body)
-	}
-}
-
-func TestOpenTaskForConversation(t *testing.T) {
-	_, _, h, r := apiRig(t)
-	w := call(t, h, "GET", "/api/coding/tasks/open?conversation="+r.task.ConversationID, "")
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"goal":"fix the login"`) {
-		t.Fatalf("open task: %d %s", w.Code, w.Body)
-	}
-	if err := r.e.CloseTask(context.Background(), r.task.ID, "closed"); err != nil {
-		t.Fatal(err)
-	}
-	if w := call(t, h, "GET", "/api/coding/tasks/open?conversation="+r.task.ConversationID, ""); w.Code != http.StatusNoContent {
-		t.Fatalf("after close: %d %s", w.Code, w.Body)
 	}
 }
 
 // A chat that reopens mid-turn follows the task by id: running while the turn
 // runs, then the finished task with its end.
 func TestTaskByIDReportsRunning(t *testing.T) {
-	_, _, h, r := apiRig(t)
+	_, h, r := apiRig(t)
 	path := "/api/coding/tasks/" + itoa(r.task.ID)
 	r.e.touch(r.task.ID)
 	w := call(t, h, "GET", path, "")
@@ -145,7 +86,7 @@ func TestTaskByIDReportsRunning(t *testing.T) {
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 func TestStatusReportsBothAgents(t *testing.T) {
-	a, _, _, _ := apiRig(t)
+	a, _, _ := apiRig(t)
 	a.Status = func(context.Context) StatusInfo {
 		return StatusInfo{Claude: AgentStatus{SignedIn: true}}
 	}
