@@ -23,6 +23,7 @@ const (
 	budgetRecall    = 1500
 	budgetRoom      = 700
 	budgetProject   = 700
+	budgetBoard     = 1200
 	budgetSummary   = 1200
 	truncatedSuffix = "\n…(truncated)\n"
 )
@@ -86,6 +87,11 @@ type ContextInput struct {
 	Listeners []string
 	// Project is a coder's picked project (rendered); empty for everyone else.
 	Project string
+	// Board is the project's board (columns and members); empty outside a
+	// project room.
+	Board string
+	// Card marks a card run: its listeners are for the share gate, not a room.
+	Card bool
 }
 
 // BuildContext assembles persona, memory, the day's records, the clock and the
@@ -121,7 +127,11 @@ func BuildContext(in ContextInput) Context {
 		system += fit("project", in.Project, budgetProject)
 		sections = append(sections, "project")
 	}
-	if len(in.Listeners) > 0 {
+	if in.Board != "" {
+		system += fit("board", in.Board, budgetBoard)
+		sections = append(sections, "board")
+	}
+	if len(in.Listeners) > 0 && !in.Card {
 		system += fit("room", "\n\n<room>\nYou are in a room with "+strings.Join(in.Listeners, ", ")+
 			". Everyone here reads your reply, but a member speaks next only if you @mention them. To hand the turn to someone, and whenever you ask or address another member, write @Name, not just the name: \""+in.Listeners[0]+", what do you think?\" gets no answer, \"@"+in.Listeners[0]+", what do you think?\" does. You can mention several; each one replies after you, in order.\n</room>\n", budgetRoom)
 		sections = append(sections, "room")

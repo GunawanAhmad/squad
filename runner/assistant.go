@@ -161,6 +161,13 @@ type TurnRequest struct {
 	TaskProject int64
 	// Project is the coder's picked project, rendered for the system prompt.
 	Project string
+	// Board is the project's board (columns and members), rendered for the
+	// system prompt. BoardProject is the project id the board tools use; zero
+	// outside a project. CardID is the card this turn is working; zero in a
+	// room.
+	Board        string
+	BoardProject int64
+	CardID       int64
 }
 
 // Event mirrors the NDJSON the frontend already knows.
@@ -259,9 +266,21 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		// A task's finish belongs to the task's own thread, not the room.
 		toolNames = slices.DeleteFunc(toolNames, func(n string) bool { return n == "finish_task" })
 	}
-	// Work starts only in a project: no start_task in a 1:1 chat.
+	// Work starts only in a project: no start_task in a 1:1 chat. The board's
+	// tools are offered by the turn's context, not by the character's config:
+	// any member can create a card in a project room, a card run can finish or
+	// send back, and a coding task linked to a card can send it back.
 	if req.TaskProject == 0 {
 		toolNames = slices.DeleteFunc(slices.Clone(toolNames), func(n string) bool { return n == "start_task" })
+	}
+	if req.BoardProject != 0 {
+		toolNames = withTool(toolNames, "create_card")
+	}
+	if req.CardID != 0 {
+		toolNames = withTool(toolNames, "send_back")
+	}
+	if req.Kind == "card" {
+		toolNames = withTool(toolNames, "finish_card")
 	}
 	now := r.now()
 	set := r.settingsFor(ctx)
@@ -298,6 +317,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		Character: req.Character, Memory: memory, History: history, Summary: conv.Summary,
 		Window: r.window, Now: now, Settings: set, Today: today, RecentDays: recentDays, Retrieved: retrieved,
 		Names: req.Names, Listeners: req.Listeners, Project: req.Project,
+		Board: req.Board, Card: req.Kind == "card",
 	})
 
 	retrievedMessages, retrievedFacts := Retrieved{}.splitIDs(retrieved)
@@ -351,7 +371,8 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		FactSubjects: factSubjects(req.Character.ID, req.Participants),
 		DB:           r.db, Loc: set.Loc, Day: day, DayStartsAt: set.DayStartsAt,
 		SourceMessageID: &userMsg.ID, Embedder: r.embedder,
-		TaskProject: req.TaskProject,
+		TaskProject: req.TaskProject, BoardProject: req.BoardProject, CardID: req.CardID,
+		People: req.Names,
 	}
 	if req.Character.Coding {
 		env.TaskAgent = req.Character.Provider
@@ -780,6 +801,14 @@ func traceArgs(raw string) []byte {
 	}
 	b, _ := json.Marshal(map[string]string{"invalid_arguments": raw})
 	return b
+}
+
+// withTool adds a tool to the contextual allowlist without repeating it.
+func withTool(names []string, name string) []string {
+	if slices.Contains(names, name) {
+		return names
+	}
+	return append(slices.Clone(names), name)
 }
 
 // factSubjects are the ids a remembered fact may be about: the user, the

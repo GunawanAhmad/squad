@@ -31,6 +31,10 @@ type RoomRequest struct {
 	Members     []Member
 	Input       string
 	TaskProject int64
+	// BoardProject is the project's board, and Board is its rendered columns
+	// and members. Both are zero/empty outside a project room.
+	BoardProject int64
+	Board        string
 }
 
 // Mentions lists the @mentioned members other than current, in order of first
@@ -168,6 +172,8 @@ func (r *Runner) RoomTurn(ctx context.Context, req RoomRequest, emit func(Event)
 			Listeners:      listeners,
 			Participants:   participants,
 			Kind:           "room",
+			Board:          req.Board,
+			BoardProject:   req.BoardProject,
 		}
 		if member.Project != "" {
 			turnReq.Project = member.Project

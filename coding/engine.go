@@ -242,7 +242,7 @@ func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Charact
 
 	res, turnErr := e.Runner.Turn(turnCtx, runner.TurnRequest{
 		ConversationID: task.ConversationID, Character: c, Input: input, Role: role,
-		Kind: "task", Agent: l.agent,
+		Kind: "task", Agent: l.agent, CardID: task.CardID, BoardProject: task.ProjectID,
 	}, safeEmit)
 
 	// The agent may have changed files even when the turn failed.
@@ -351,7 +351,7 @@ func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project stor
 		setup.SessionID = ""
 		setup.Seed = e.seed(ctx, task, shadow, turns)
 	}
-	specs := e.Tools.Specs(c.Tools)
+	specs := e.Tools.Specs(cardTaskTools(c.Tools, task.CardID))
 	agent, err := e.NewAgent(setup)
 	if err == nil {
 		err = agent.Open(ctx, specs)
@@ -710,6 +710,22 @@ func (e *Engine) Shutdown() {
 	for _, id := range ids {
 		e.stopAgent(id)
 	}
+}
+
+// cardTaskTools adds the board tools a card's coding task may call. finish_card
+// is not here: a coder's finish_task is the card's finish, and the runner
+// offers the same tools in its contextual allowlist.
+func cardTaskTools(names []string, cardID int64) []string {
+	if cardID == 0 {
+		return names
+	}
+	out := slices.Clone(names)
+	for _, name := range []string{"create_card", "send_back"} {
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // agentName is an agent kind as the user knows it.

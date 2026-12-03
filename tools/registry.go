@@ -42,6 +42,13 @@ type Env struct {
 	// runs. Empty for non-coders.
 	TaskProject int64
 	TaskAgent   string
+	// BoardProject is the project whose board this turn can add cards to; zero
+	// outside a project. CardID is the card the turn is working, zero in a room.
+	// People maps a character id to its display name for name-based tool
+	// arguments; nil means ids only.
+	BoardProject int64
+	CardID       int64
+	People       map[string]string
 }
 
 // Result is what a tool returns: text for the model and, for write tools, the
@@ -76,6 +83,7 @@ func New() *Registry {
 	for _, t := range []*Tool{
 		webSearchTool(), fetchURLTool(),
 		rememberTool(), forgetTool(), recallTool(),
+		createCardTool(), finishCardTool(), sendBackTool(),
 	} {
 		r.tools[t.Name] = t
 	}
