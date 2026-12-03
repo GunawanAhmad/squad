@@ -5,9 +5,9 @@ import { discretionBand } from '../labels';
 import { ask, errorToast, toast } from '../ui';
 import AppDialog from './AppDialog.vue';
 import CharacterPortrait from './CharacterPortrait.vue';
+import InvitePicker from './InvitePicker.vue';
 import AppButton from './AppButton.vue';
 import AppIcon from './AppIcon.vue';
-import AppSelect from './AppSelect.vue';
 import type { Character, Room } from '../types';
 
 // A room's settings: its name, who is in it and how discreet each one is, its
@@ -23,7 +23,6 @@ const members = computed(() => props.room.members.map((id) => props.chars.find((
 const isProject = computed(() => props.room.kind === 'project');
 // Characters who could be invited: not in the room yet.
 const outsiders = computed(() => props.chars.filter((c) => !props.room.members.includes(c.id)));
-const inviteId = ref('');
 const inviteBusy = ref(false);
 // Newest first: session numbers are 0-based in the API, 1-based for people.
 const past = computed(() => Array.from({ length: props.room.session }, (_, i) => props.room.session - 1 - i));
@@ -47,16 +46,14 @@ function view(session: number | null) {
 }
 
 // A newcomer joins with an empty copy; it hears only what is said from now on.
-async function invite() {
-  const id = inviteId.value;
-  if (!id || inviteBusy.value) return;
+async function invite(id: string) {
+  if (inviteBusy.value) return;
   inviteBusy.value = true;
   try {
     emit('updated', await api<Room>(`/api/rooms/${props.room.id}/members`, {
       method: 'POST',
       body: JSON.stringify({ characterId: id }),
     }));
-    inviteId.value = '';
     toast('Invited. They join with an empty copy of the chat.');
   } catch (err) {
     errorToast(err);
@@ -155,7 +152,8 @@ async function remove() {
           </button>
           <AppButton
             v-if="!isProject"
-            variant="ghost"
+            variant="danger"
+            class="sm"
             :disabled="members.length <= 2"
             :title="members.length <= 2 ? 'A room needs at least two characters.' : `Remove ${m.name}`"
             :aria-label="`Remove ${m.name}`"
@@ -165,22 +163,13 @@ async function remove() {
           </AppButton>
         </li>
       </ul>
-      <div
-        v-if="!isProject && outsiders.length"
-        class="invite"
-      >
-        <AppSelect
-          v-model="inviteId"
-          :options="outsiders.map((c) => ({ value: c.id, label: c.name }))"
-          aria-label="Invite a character"
+      <template v-if="!isProject && outsiders.length">
+        <InvitePicker
+          :chars="outsiders"
+          :busy="inviteBusy"
+          @invite="invite"
         />
-        <AppButton
-          :disabled="!inviteId || inviteBusy"
-          @click="invite"
-        >
-          Invite
-        </AppButton>
-      </div>
+      </template>
     </section>
 
     <section class="stack">
@@ -238,5 +227,4 @@ async function remove() {
 
 .member-row { @apply flex items-center gap-1; }
 .member-row .member-item { @apply flex-1 min-w-0; }
-.invite { @apply flex items-center gap-2 pt-1; }
 </style>

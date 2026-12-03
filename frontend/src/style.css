@@ -177,6 +177,7 @@
 
   .btn:disabled { @apply opacity-45 cursor-not-allowed; }
   .btn.icon { @apply w-9 p-0; }
+  .btn.sm { @apply h-7 px-2.5 text-[12px]; }
   .btn.ghost { @apply border-transparent bg-transparent; }
   .btn.primary { @apply border-text bg-text text-bg font-semibold; }
   .btn.primary:not(:disabled):hover { @apply border-text text-bg; background: color-mix(in oklab, var(--text) 85%, var(--bg)); }

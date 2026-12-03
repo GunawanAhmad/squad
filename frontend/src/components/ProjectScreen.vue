@@ -13,11 +13,14 @@ import AppSelect from './AppSelect.vue';
 import BoardView from './BoardView.vue';
 import BoardWorkflow from './BoardWorkflow.vue';
 import CardDialog from './CardDialog.vue';
+import CharacterPortrait from './CharacterPortrait.vue';
+import InvitePicker from './InvitePicker.vue';
 import RoomScreen from './RoomScreen.vue';
 import type { Character, Room } from '../types';
 
-// A project: Board and Chat views, plus a side panel with its members, folder
-// and tasks. A card opens its detail; a task row opens its own thread.
+// A project: the chat, with the board one click away, plus a side panel with
+// its members, folder and tasks. A card opens its detail; a task row opens its
+// own thread.
 const props = defineProps<{ projectId: number; chars: Character[] }>();
 const emit = defineEmits<{ openTask: [id: number]; openRun: [id: number]; back: []; pick: [Character] }>();
 
@@ -26,9 +29,7 @@ const tasks = ref<ProjectTask[]>([]);
 const board = ref<Board | null>(null);
 const ready = ref(false);
 const loadError = ref('');
-const view = ref<'board' | 'chat'>('board');
-const chatOpened = ref(false); // mount the chat only when it is first shown
-const inviteId = ref('');
+const view = ref<'board' | 'chat'>('chat');
 const busy = ref(false);
 const cardId = ref(0);
 const workflow = ref<InstanceType<typeof BoardWorkflow>>();
@@ -116,13 +117,11 @@ function roomUpdated(r: Room) {
   if (project.value) project.value = { ...project.value, room: r };
 }
 
-async function invite() {
-  const id = inviteId.value;
-  if (!id || busy.value) return;
+async function invite(id: string) {
+  if (busy.value) return;
   busy.value = true;
   try {
     project.value = await addProjectMember(props.projectId, id);
-    inviteId.value = '';
     toast('Invited. They join with an empty copy of the chat.');
     await reload();
   } catch (err) {
@@ -189,11 +188,6 @@ function openNeed() {
   if (firstNeed.value) cardId.value = firstNeed.value.id;
 }
 
-function openChat() {
-  chatOpened.value = true;
-  view.value = 'chat';
-}
-
 async function saveNewCard() {
   if (draft.saving || !draft.title.trim() || !draft.columnId || !draft.assignee) return;
   draft.saving = true;
@@ -249,40 +243,9 @@ async function removeProject() {
         >
           <AppIcon name="arrowLeft" /> Projects
         </AppButton>
-        <h1
-          v-if="view === 'board'"
-          class="page-title project-title"
-        >
+        <h1 class="page-title project-title">
           {{ project.name }}
         </h1>
-        <div
-          class="tabs"
-          role="tablist"
-          aria-label="Project views"
-        >
-          <button
-            id="project-board-tab"
-            type="button"
-            role="tab"
-            aria-controls="project-board-panel"
-            :aria-selected="view === 'board'"
-            :class="{ on: view === 'board' }"
-            @click="view = 'board'"
-          >
-            Board
-          </button>
-          <button
-            id="project-chat-tab"
-            type="button"
-            role="tab"
-            aria-controls="project-chat-panel"
-            :aria-selected="view === 'chat'"
-            :class="{ on: view === 'chat' }"
-            @click="openChat"
-          >
-            Chat
-          </button>
-        </div>
         <span
           class="sr-only"
           aria-live="polite"
@@ -307,16 +270,22 @@ async function removeProject() {
           >
             <AppIcon name="plus" /> New card
           </AppButton>
+          <AppButton @click="view = 'chat'">
+            <AppIcon name="arrowLeft" /> Chat
+          </AppButton>
         </template>
+        <AppButton
+          v-else
+          @click="view = 'board'"
+        >
+          <AppIcon name="grid" /> Board
+          <span class="count">{{ board?.cards.length ?? 0 }}</span>
+        </AppButton>
       </header>
 
       <div
-        v-show="view === 'board'"
-        id="project-board-panel"
+        v-if="view === 'board'"
         class="project-board"
-        role="tabpanel"
-        aria-labelledby="project-board-tab"
-        :aria-hidden="view !== 'board'"
       >
         <BoardView
           v-if="board"
@@ -334,14 +303,9 @@ async function removeProject() {
       </div>
       <div
         v-show="view === 'chat'"
-        id="project-chat-panel"
         class="project-chat"
-        role="tabpanel"
-        aria-labelledby="project-chat-tab"
-        :aria-hidden="view !== 'chat'"
       >
         <RoomScreen
-          v-if="chatOpened"
           :room="project.room"
           :chars="chars"
           :shown="view === 'chat'"
@@ -359,14 +323,21 @@ async function removeProject() {
         <h2 class="section-title">
           Members
         </h2>
-        <ul class="side-members">
+        <ul class="member-list">
           <li
             v-for="m in members"
             :key="m.id"
+            :style="{ '--accent': m.ui.accentColor }"
+            class="side-member"
           >
-            <span>{{ m.name }}</span>
+            <span class="head-avatar"><CharacterPortrait
+              :character="m"
+              class="mini"
+            /></span>
+            <span class="side-member-name">{{ m.name }}</span>
             <AppButton
-              variant="ghost"
+              variant="danger"
+              class="sm"
               :disabled="members.length < 2"
               :title="members.length < 2 ? 'A project needs at least one character.' : `Remove ${m.name}`"
               :aria-label="`Remove ${m.name}`"
@@ -376,22 +347,12 @@ async function removeProject() {
             </AppButton>
           </li>
         </ul>
-        <div
+        <InvitePicker
           v-if="outsiders.length"
-          class="invite"
-        >
-          <AppSelect
-            v-model="inviteId"
-            :options="outsiders.map((c) => ({ value: c.id, label: c.name }))"
-            aria-label="Invite a character"
-          />
-          <AppButton
-            :disabled="!inviteId || busy"
-            @click="invite"
-          >
-            Invite
-          </AppButton>
-        </div>
+          :chars="outsiders"
+          :busy="busy"
+          @invite="invite"
+        />
       </section>
 
       <section class="panel stack">
@@ -568,9 +529,7 @@ async function removeProject() {
 .project-head { @apply flex items-center gap-2 px-3 py-1.5 border-b border-line flex-wrap; }
 .project-title { @apply mr-1; }
 .head-space { @apply flex-1; }
-.tabs { @apply flex gap-0.5 p-0.5 rounded-md border border-line; }
-.tabs button { @apply px-2.5 py-1 border-0 rounded bg-transparent text-muted text-[12.5px] cursor-pointer; }
-.tabs button.on { @apply bg-raised text-text; }
+.count { @apply px-1.5 rounded-full bg-hover text-muted text-[11px]; }
 .needs { @apply px-2 py-0.5 rounded-full border border-warn bg-transparent text-warn text-[11.5px] cursor-pointer; }
 .needs:hover { @apply bg-warn/10; }
 .project-board { @apply flex-1 flex flex-col min-w-0 min-h-0; }
@@ -580,9 +539,9 @@ async function removeProject() {
 .load-screen { @apply items-start gap-3 p-4; }
 .project-side { @apply flex flex-col gap-3 w-80 shrink-0 p-3 overflow-y-auto border-l border-line bg-surface; }
 .project-side .section-title { @apply m-0; }
-.side-members { @apply flex flex-col gap-1 m-0 p-0 list-none; }
-.side-members li { @apply flex items-center justify-between gap-2; }
-.invite { @apply flex gap-2 items-center; }
+.side-member { @apply flex items-center gap-2.5 py-1; }
+.side-member .head-avatar { @apply size-8; }
+.side-member-name { @apply flex-1 min-w-0 truncate text-text; }
 .project-path { @apply break-all text-muted text-[12.5px]; }
 .task-list { @apply flex flex-col gap-1 m-0 p-0 list-none; }
 .task-row { @apply flex flex-col items-start gap-0.5 w-full p-2 border-0 rounded-md bg-transparent text-left text-text cursor-pointer; }
