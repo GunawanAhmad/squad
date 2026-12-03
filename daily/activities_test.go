@@ -15,7 +15,7 @@ func TestLogAndQueryActivities(t *testing.T) {
 	db := storetest.New(t)
 	env, _ := storetest.ToolEnv(t, db, "log_activity", "query_activities")
 
-	res := runTool(t, env, "log_activity", `{"description":"api refactor","minutes":120,"project":"assistant"}`)
+	res := runTool(t, env, "log_activity", `{"description":"api refactor","minutes":120,"area":"assistant"}`)
 	if !strings.Contains(res.Text, "logged on 2026-12-01") || !strings.Contains(res.Text, "120 min") {
 		t.Fatalf("log: %q", res.Text)
 	}
@@ -94,16 +94,16 @@ func TestLogActivityValidation(t *testing.T) {
 	}
 }
 
-func TestQueryActivitiesProjectFilterAndEmpty(t *testing.T) {
+func TestQueryActivitiesAreaFilterAndEmpty(t *testing.T) {
 	db := storetest.New(t)
 	env, _ := storetest.ToolEnv(t, db, "log_activity", "query_activities")
 
-	runTool(t, env, "log_activity", `{"description":"api refactor","minutes":60,"project":"work"}`)
+	runTool(t, env, "log_activity", `{"description":"api refactor","minutes":60,"area":"work"}`)
 	runTool(t, env, "log_activity", `{"description":"gym","minutes":30}`)
 
-	work := runTool(t, env, "query_activities", `{"project":"work"}`)
+	work := runTool(t, env, "query_activities", `{"area":"work"}`)
 	if !strings.Contains(work.Text, "api refactor") || strings.Contains(work.Text, "gym") {
-		t.Fatalf("project filter: %q", work.Text)
+		t.Fatalf("area filter: %q", work.Text)
 	}
 
 	none := runTool(t, env, "query_activities", `{"from":"2026-11-01","to":"2026-11-02"}`)

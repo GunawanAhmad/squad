@@ -19,7 +19,7 @@ func summaryTool() *tools.Tool {
 	return &tools.Tool{
 		Name:        "get_summary",
 		Private:     true,
-		Description: "Read-only totals for a period: minutes logged per project and in total, plans done (by completion time) and dropped/moved/still open (by planned date), and days with something logged. Use it before summarizing a week or month. Dates accept YYYY-MM-DD, today/yesterday; from defaults 7 days ago and to defaults today. Cite these numbers exactly; never recompute or estimate them.",
+		Description: "Read-only totals for a period: minutes logged per area and in total, plans done (by completion time) and dropped/moved/still open (by planned date), and days with something logged. Use it before summarizing a week or month. Dates accept YYYY-MM-DD, today/yesterday; from defaults 7 days ago and to defaults today. Cite these numbers exactly; never recompute or estimate them.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -61,12 +61,12 @@ func summaryTool() *tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			projects, err := env.DB.Projects(ctx)
+			areas, err := env.DB.Areas(ctx)
 			if err != nil {
 				return tools.Result{}, err
 			}
-			names := make(map[int64]string, len(projects))
-			for _, p := range projects {
+			names := make(map[int64]string, len(areas))
+			for _, p := range areas {
 				names[p.ID] = p.Name
 			}
 			plans, err := env.DB.Tasks(ctx, store.TaskFilter{PlannedFrom: &from, PlannedTo: &to})
@@ -109,7 +109,7 @@ func summaryTool() *tools.Tool {
 			var b strings.Builder
 			fmt.Fprintf(&b, "period: %s..%s (%d days)\n", store.DayString(from), store.DayString(to), int(to.Sub(from).Hours()/24)+1)
 			fmt.Fprintf(&b, "minutes recorded: %d total\n", total)
-			writeProjectTotals(&b, "by project", minutesByProject(acts, names))
+			writeAreaTotals(&b, "by area", minutesByArea(acts, names))
 			fmt.Fprintf(&b, "plans: %d done (completed in period), %d dropped (dated in period), %d moved at least once (dated in period), %d still open (dated in period)\n", done, dropped, moved, open)
 			fmt.Fprintf(&b, "days with something logged: %d\n", len(days))
 			return text(b.String()), nil

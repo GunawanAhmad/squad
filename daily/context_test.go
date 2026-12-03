@@ -59,7 +59,7 @@ func TestBuildContextGolden(t *testing.T) {
 	completedAt := time.Date(2026, 11, 30, 14, 0, 0, 0, loc)
 	rec := Records{
 		Day:        planned,
-		Projects:   []string{"assistant", "work"},
+		Areas:      []string{"assistant", "work"},
 		TodayPlans: []store.Task{{ID: 5, Title: "write tests", Status: "open", PlannedOn: &planned}},
 		EarlierOpen: []store.Task{
 			{ID: 2, Title: "finish the report", Status: "open", PlannedOn: &earlier, TimesMoved: 2},
@@ -223,8 +223,8 @@ func (f *fakeRecords) Reminders(_ context.Context, _ store.ReminderFilter) ([]st
 	return []store.Reminder{{Text: "call mom", RemindAt: f.day.Add(15 * time.Hour)}}, nil
 }
 
-func (f *fakeRecords) Projects(_ context.Context) ([]store.Project, error) {
-	return []store.Project{{ID: 1, Name: "work"}}, nil
+func (f *fakeRecords) Areas(_ context.Context) ([]store.Area, error) {
+	return []store.Area{{ID: 1, Name: "work"}}, nil
 }
 
 func (f *fakeRecords) NotedFacts(_ context.Context, _ string, _ time.Time, _ int) ([]store.Fact, error) {

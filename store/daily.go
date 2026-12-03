@@ -20,7 +20,7 @@ func Day(t time.Time) time.Time {
 
 func DayString(t time.Time) string { return t.Format("2006-01-02") }
 
-type Project struct {
+type Area struct {
 	ID        int64
 	Name      string
 	CreatedAt time.Time
@@ -30,7 +30,7 @@ type Task struct {
 	ID              int64
 	Title           string
 	Notes           string
-	ProjectID       *int64
+	AreaID          *int64
 	Status          string // open | done | dropped
 	PlannedOn       *time.Time
 	DueOn           *time.Time
@@ -47,7 +47,7 @@ type Activity struct {
 	Day             time.Time
 	Description     string
 	Minutes         *int
-	ProjectID       *int64
+	AreaID          *int64
 	TaskID          *int64
 	SourceMessageID *int64
 	ToolCallID      *int64
@@ -80,7 +80,7 @@ type Checkin struct {
 // TaskFilter narrows Tasks. Zero values mean "no restriction".
 type TaskFilter struct {
 	Status        []string
-	ProjectID     *int64
+	AreaID        *int64
 	PlannedOn     *time.Time // planned_on = day
 	PlannedBefore *time.Time // planned_on < day
 	PlannedFrom   *time.Time // planned_on >= day
@@ -92,10 +92,10 @@ type TaskFilter struct {
 }
 
 type ActivityFilter struct {
-	From      *time.Time // day >=
-	To        *time.Time // day <=
-	ProjectID *int64
-	Limit     int
+	From   *time.Time // day >=
+	To     *time.Time // day <=
+	AreaID *int64
+	Limit  int
 }
 
 type ReminderFilter struct {
@@ -106,29 +106,29 @@ type ReminderFilter struct {
 	Limit     int
 }
 
-func (s *Store) EnsureProject(ctx context.Context, name string) (Project, error) {
+func (s *Store) EnsureArea(ctx context.Context, name string) (Area, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return Project{}, errors.New("project name is required")
+		return Area{}, errors.New("area name is required")
 	}
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO projects (name) VALUES ($1)
-		ON CONFLICT (lower(name)) DO UPDATE SET name = projects.name
+		INSERT INTO areas (name) VALUES ($1)
+		ON CONFLICT (lower(name)) DO UPDATE SET name = areas.name
 		RETURNING id, name, created_at`, name)
-	var p Project
+	var p Area
 	err := row.Scan(&p.ID, &p.Name, &p.CreatedAt)
 	return p, err
 }
 
-func (s *Store) Projects(ctx context.Context) ([]Project, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, created_at FROM projects ORDER BY lower(name)`)
+func (s *Store) Areas(ctx context.Context) ([]Area, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, name, created_at FROM areas ORDER BY lower(name)`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Project
+	var out []Area
 	for rows.Next() {
-		var p Project
+		var p Area
 		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -137,12 +137,12 @@ func (s *Store) Projects(ctx context.Context) ([]Project, error) {
 	return out, rows.Err()
 }
 
-const taskCols = `id, title, COALESCE(notes, ''), project_id, status, planned_on, due_on, times_moved,
+const taskCols = `id, title, COALESCE(notes, ''), area_id, status, planned_on, due_on, times_moved,
 	created_at, updated_at, completed_at, source_message_id, tool_call_id`
 
 func scanTask(row pgx.Row) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.ProjectID, &t.Status, &t.PlannedOn, &t.DueOn,
+	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.AreaID, &t.Status, &t.PlannedOn, &t.DueOn,
 		&t.TimesMoved, &t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &t.SourceMessageID, &t.ToolCallID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Task{}, ErrNotFound
@@ -152,11 +152,11 @@ func scanTask(row pgx.Row) (Task, error) {
 
 func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO tasks (title, notes, project_id, status, planned_on, due_on, times_moved,
+		INSERT INTO tasks (title, notes, area_id, status, planned_on, due_on, times_moved,
 		                   completed_at, source_message_id, tool_call_id)
 		VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'open'), $5, $6, $7, $8, $9, $10)
 		RETURNING `+taskCols,
-		t.Title, nullIfEmpty(t.Notes), t.ProjectID, t.Status, t.PlannedOn, t.DueOn, t.TimesMoved,
+		t.Title, nullIfEmpty(t.Notes), t.AreaID, t.Status, t.PlannedOn, t.DueOn, t.TimesMoved,
 		t.CompletedAt, t.SourceMessageID, t.ToolCallID)
 	return scanTask(row)
 }
@@ -169,11 +169,11 @@ func (s *Store) GetTask(ctx context.Context, id int64) (Task, error) {
 // restore a previous state verbatim.
 func (s *Store) UpdateTask(ctx context.Context, t Task) (Task, error) {
 	row := s.pool.QueryRow(ctx, `
-		UPDATE tasks SET title = $2, notes = $3, project_id = $4, status = $5, planned_on = $6,
+		UPDATE tasks SET title = $2, notes = $3, area_id = $4, status = $5, planned_on = $6,
 			due_on = $7, times_moved = $8, completed_at = $9, updated_at = now()
 		WHERE id = $1
 		RETURNING `+taskCols,
-		t.ID, t.Title, nullIfEmpty(t.Notes), t.ProjectID, t.Status, t.PlannedOn, t.DueOn,
+		t.ID, t.Title, nullIfEmpty(t.Notes), t.AreaID, t.Status, t.PlannedOn, t.DueOn,
 		t.TimesMoved, t.CompletedAt)
 	return scanTask(row)
 }
@@ -192,8 +192,8 @@ func (s *Store) Tasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	if len(f.Status) > 0 {
 		add("status = ANY($%d)", f.Status)
 	}
-	if f.ProjectID != nil {
-		add("project_id = $%d", *f.ProjectID)
+	if f.AreaID != nil {
+		add("area_id = $%d", *f.AreaID)
 	}
 	if f.PlannedOn != nil {
 		add("planned_on = $%d", Day(*f.PlannedOn))
@@ -249,11 +249,11 @@ func (s *Store) Tasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	return out, rows.Err()
 }
 
-const activityCols = `id, day, description, minutes, project_id, task_id, source_message_id, tool_call_id, created_at`
+const activityCols = `id, day, description, minutes, area_id, task_id, source_message_id, tool_call_id, created_at`
 
 func scanActivity(row pgx.Row) (Activity, error) {
 	var a Activity
-	err := row.Scan(&a.ID, &a.Day, &a.Description, &a.Minutes, &a.ProjectID, &a.TaskID,
+	err := row.Scan(&a.ID, &a.Day, &a.Description, &a.Minutes, &a.AreaID, &a.TaskID,
 		&a.SourceMessageID, &a.ToolCallID, &a.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Activity{}, ErrNotFound
@@ -263,10 +263,10 @@ func scanActivity(row pgx.Row) (Activity, error) {
 
 func (s *Store) AddActivity(ctx context.Context, a Activity) (Activity, error) {
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO activities (day, description, minutes, project_id, task_id, source_message_id, tool_call_id)
+		INSERT INTO activities (day, description, minutes, area_id, task_id, source_message_id, tool_call_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING `+activityCols,
-		Day(a.Day), a.Description, a.Minutes, a.ProjectID, a.TaskID, a.SourceMessageID, a.ToolCallID)
+		Day(a.Day), a.Description, a.Minutes, a.AreaID, a.TaskID, a.SourceMessageID, a.ToolCallID)
 	return scanActivity(row)
 }
 
@@ -276,10 +276,10 @@ func (s *Store) GetActivity(ctx context.Context, id int64) (Activity, error) {
 
 func (s *Store) UpdateActivity(ctx context.Context, a Activity) (Activity, error) {
 	row := s.pool.QueryRow(ctx, `
-		UPDATE activities SET day = $2, description = $3, minutes = $4, project_id = $5, task_id = $6
+		UPDATE activities SET day = $2, description = $3, minutes = $4, area_id = $5, task_id = $6
 		WHERE id = $1
 		RETURNING `+activityCols,
-		a.ID, Day(a.Day), a.Description, a.Minutes, a.ProjectID, a.TaskID)
+		a.ID, Day(a.Day), a.Description, a.Minutes, a.AreaID, a.TaskID)
 	return scanActivity(row)
 }
 
@@ -300,8 +300,8 @@ func (s *Store) Activities(ctx context.Context, f ActivityFilter) ([]Activity, e
 	if f.To != nil {
 		add("day <= $%d", Day(*f.To))
 	}
-	if f.ProjectID != nil {
-		add("project_id = $%d", *f.ProjectID)
+	if f.AreaID != nil {
+		add("area_id = $%d", *f.AreaID)
 	}
 
 	q := `SELECT ` + activityCols + ` FROM activities`

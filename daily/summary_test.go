@@ -16,19 +16,19 @@ func TestGetSummary(t *testing.T) {
 	env, _ := storetest.ToolEnv(t, db, "get_summary")
 	ctx := context.Background()
 
-	work, err := db.EnsureProject(ctx, "work")
+	work, err := db.EnsureArea(ctx, "work")
 	if err != nil {
 		t.Fatal(err)
 	}
-	home, err := db.EnsureProject(ctx, "home")
+	home, err := db.EnsureArea(ctx, "home")
 	if err != nil {
 		t.Fatal(err)
 	}
-	add := func(desc string, minutes int, day time.Time, project *int64) {
+	add := func(desc string, minutes int, day time.Time, area *int64) {
 		t.Helper()
 		m := minutes
 		if _, err := db.AddActivity(ctx, store.Activity{
-			Description: desc, Minutes: &m, Day: day, ProjectID: project,
+			Description: desc, Minutes: &m, Day: day, AreaID: area,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +39,7 @@ func TestGetSummary(t *testing.T) {
 	add("outside", 999, env.Day.AddDate(0, 0, -30), &work.ID)
 	// An activity with no minutes still makes the day "logged".
 	if _, err := db.AddActivity(ctx, store.Activity{
-		Description: "walk", Day: env.Day.AddDate(0, 0, -3), ProjectID: &home.ID,
+		Description: "walk", Day: env.Day.AddDate(0, 0, -3), AreaID: &home.ID,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestGetSummary(t *testing.T) {
 	empty := runTool(t, env, "get_summary", `{"from":"2026-10-01","to":"2026-10-07"}`)
 	for _, want := range []string{
 		"minutes recorded: 0 total",
-		"by project: no minutes recorded",
+		"by area: no minutes recorded",
 		"plans: 0 done (completed in period), 0 dropped (dated in period), 0 moved at least once (dated in period), 0 still open (dated in period)",
 		"days with something logged: 0",
 	} {

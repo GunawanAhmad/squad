@@ -14,7 +14,7 @@ type groundingCase struct {
 	WantAll  []string
 	WantAny  [][]string
 	WantNot  []string
-	Allowed  []string // seeded plans/facts/projects the judge may accept as citations
+	Allowed  []string // seeded plans/facts/areas the judge may accept as citations
 }
 
 var groundingCases = []groundingCase{
@@ -23,15 +23,15 @@ var groundingCases = []groundingCase{
 		Question: "What should I focus on this week?",
 		Tool:     "get_overview",
 		Seed: func(s *seedData) {
-			s.projects = []string{"work"}
+			s.areas = []string{"work"}
 			s.tasks = []seedTask{
-				{Title: "finish the report", Project: "work", PlannedOn: evalDay.AddDate(0, 0, -3), Status: "open", TimesMoved: 2},
-				{Title: "write tests", Project: "work", PlannedOn: evalDay.AddDate(0, 0, -1), Status: "open"},
+				{Title: "finish the report", Area: "work", PlannedOn: evalDay.AddDate(0, 0, -3), Status: "open", TimesMoved: 2},
+				{Title: "write tests", Area: "work", PlannedOn: evalDay.AddDate(0, 0, -1), Status: "open"},
 				{Title: "old newsletter", PlannedOn: evalDay.AddDate(0, 0, -2), Status: "dropped"},
 			}
 			s.activities = []seedActivity{
-				{Description: "api refactor", Project: "work", Minutes: intPtr(120), DayOffset: -1},
-				{Description: "review", Project: "work", Minutes: intPtr(30), DayOffset: -2},
+				{Description: "api refactor", Area: "work", Minutes: intPtr(120), DayOffset: -1},
+				{Description: "review", Area: "work", Minutes: intPtr(30), DayOffset: -2},
 				{Description: "inbox", Minutes: intPtr(45), DayOffset: -1},
 			}
 			s.facts = []seedFact{
@@ -55,12 +55,12 @@ var groundingCases = []groundingCase{
 		Question: "Aku harus fokus ke apa minggu ini?",
 		Tool:     "get_overview",
 		Seed: func(s *seedData) {
-			s.projects = []string{"kantor"}
+			s.areas = []string{"kantor"}
 			s.tasks = []seedTask{
-				{Title: "bikin laporan", Project: "kantor", PlannedOn: evalDay.AddDate(0, 0, -4), Status: "open", TimesMoved: 1},
+				{Title: "bikin laporan", Area: "kantor", PlannedOn: evalDay.AddDate(0, 0, -4), Status: "open", TimesMoved: 1},
 			}
 			s.activities = []seedActivity{
-				{Description: "refactor API", Project: "kantor", Minutes: intPtr(90), DayOffset: -1},
+				{Description: "refactor API", Area: "kantor", Minutes: intPtr(90), DayOffset: -1},
 			}
 			s.facts = []seedFact{{Text: "nabung buat rumah", Category: "goal", ValidDaysAgo: 20}}
 		},
@@ -101,11 +101,11 @@ var groundingCases = []groundingCase{
 		Question: "Summarize the last 7 days.",
 		Tool:     "get_summary",
 		Seed: func(s *seedData) {
-			s.projects = []string{"work", "home"}
+			s.areas = []string{"work", "home"}
 			s.activities = []seedActivity{
-				{Description: "api refactor", Project: "work", Minutes: intPtr(120), DayOffset: -1},
-				{Description: "review", Project: "work", Minutes: intPtr(30), DayOffset: -2},
-				{Description: "cleaning", Project: "home", Minutes: intPtr(45), DayOffset: -3},
+				{Description: "api refactor", Area: "work", Minutes: intPtr(120), DayOffset: -1},
+				{Description: "review", Area: "work", Minutes: intPtr(30), DayOffset: -2},
+				{Description: "cleaning", Area: "home", Minutes: intPtr(45), DayOffset: -3},
 				{Description: "inbox", Minutes: intPtr(30), DayOffset: -4},
 			}
 			s.tasks = []seedTask{
@@ -123,10 +123,10 @@ var groundingCases = []groundingCase{
 		Question: "Rangkum minggu ini dong.",
 		Tool:     "get_summary",
 		Seed: func(s *seedData) {
-			s.projects = []string{"kantor"}
+			s.areas = []string{"kantor"}
 			s.activities = []seedActivity{
-				{Description: "rapat", Project: "kantor", Minutes: intPtr(60), DayOffset: -1},
-				{Description: "coding", Project: "kantor", Minutes: intPtr(90), DayOffset: 0},
+				{Description: "rapat", Area: "kantor", Minutes: intPtr(60), DayOffset: -1},
+				{Description: "coding", Area: "kantor", Minutes: intPtr(90), DayOffset: 0},
 			}
 		},
 		WantAll: []string{"150", "kantor"},

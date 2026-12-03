@@ -34,7 +34,7 @@ func TestPlanAndListTasks(t *testing.T) {
 	env, _ := storetest.ToolEnv(t, db, "plan_tasks", "list_tasks")
 
 	res := runTool(t, env, "plan_tasks", `{"tasks":[
-		{"title":"write the tests","project":"assistant"},
+		{"title":"write the tests","area":"assistant"},
 		{"title":"go to the gym","plannedOn":"tomorrow"}
 	]}`)
 	if !strings.Contains(res.Text, "planned 2 task(s)") || !strings.Contains(res.Text, "write the tests") {
@@ -54,7 +54,7 @@ func TestPlanAndListTasks(t *testing.T) {
 	if !store.Day(*tasks[1].PlannedOn).Equal(storetest.Day.AddDate(0, 0, 1)) {
 		t.Fatalf("tomorrow: %v", tasks[1].PlannedOn)
 	}
-	if tasks[0].ProjectID == nil || tasks[0].ToolCallID == nil || tasks[0].SourceMessageID == nil {
+	if tasks[0].AreaID == nil || tasks[0].ToolCallID == nil || tasks[0].SourceMessageID == nil {
 		t.Fatalf("provenance not stamped: %+v", tasks[0])
 	}
 
@@ -211,5 +211,25 @@ func TestReadToolsArePrivate(t *testing.T) {
 		if r.Private(name) {
 			t.Errorf("%s is a write and must stay available in rooms", name)
 		}
+	}
+}
+
+// plan_tasks' "area" argument records the daily grouping.
+// The office grouping is a separate concept with the same old word.
+func TestPlanTasksRecordsArea(t *testing.T) {
+	db := storetest.New(t)
+	env, _ := storetest.ToolEnv(t, db, "plan_tasks")
+
+	runTool(t, env, "plan_tasks", `{"tasks":[{"title":"Write report","area":"Work"}]}`)
+	tasks, err := db.Tasks(context.Background(), store.TaskFilter{Order: "created"})
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks: %+v, %v", tasks, err)
+	}
+	if tasks[0].AreaID == nil {
+		t.Fatalf("task has no area: %+v", tasks[0])
+	}
+	areas, err := db.Areas(context.Background())
+	if err != nil || len(areas) != 1 || areas[0].Name != "Work" || areas[0].ID != *tasks[0].AreaID {
+		t.Fatalf("areas: %+v, %v", areas, err)
 	}
 }

@@ -28,7 +28,7 @@ type TaskPatch struct {
 	Status    *string `json:"status,omitempty"`    // open | done | dropped
 	PlannedOn *string `json:"plannedOn,omitempty"` // YYYY-MM-DD | today | tomorrow | "" clears
 	DueOn     *string `json:"dueOn,omitempty"`
-	Project   *string `json:"project,omitempty"`
+	Area      *string `json:"area,omitempty"`
 }
 
 // TaskChange is what ApplyTaskPatch did: the row after, the row before (for
@@ -122,7 +122,7 @@ func validateRepeat(repeat string) (string, error) {
 }
 
 // CreateTask validates and inserts one plan.
-func CreateTask(ctx context.Context, db *store.Store, title, notes, plannedOn, project string, day time.Time, toolCallID, sourceMessageID *int64) (store.Task, error) {
+func CreateTask(ctx context.Context, db *store.Store, title, notes, plannedOn, area string, day time.Time, toolCallID, sourceMessageID *int64) (store.Task, error) {
 	title, err := validateTitle(title)
 	if err != nil {
 		return store.Task{}, err
@@ -137,12 +137,12 @@ func CreateTask(ctx context.Context, db *store.Store, title, notes, plannedOn, p
 		}
 	}
 	t := store.Task{Title: title, Notes: notes, PlannedOn: &planned, ToolCallID: toolCallID, SourceMessageID: sourceMessageID}
-	if strings.TrimSpace(project) != "" {
-		p, err := db.EnsureProject(ctx, project)
+	if strings.TrimSpace(area) != "" {
+		p, err := db.EnsureArea(ctx, area)
 		if err != nil {
 			return store.Task{}, err
 		}
-		t.ProjectID = &p.ID
+		t.AreaID = &p.ID
 	}
 	return db.CreateTask(ctx, t)
 }
@@ -166,15 +166,15 @@ func ApplyTaskPatch(ctx context.Context, db *store.Store, id int64, p TaskPatch,
 		}
 		after.Notes = *p.Notes
 	}
-	if p.Project != nil {
-		if strings.TrimSpace(*p.Project) == "" {
-			after.ProjectID = nil
+	if p.Area != nil {
+		if strings.TrimSpace(*p.Area) == "" {
+			after.AreaID = nil
 		} else {
-			proj, err := db.EnsureProject(ctx, *p.Project)
+			proj, err := db.EnsureArea(ctx, *p.Area)
 			if err != nil {
 				return TaskChange{}, err
 			}
-			after.ProjectID = &proj.ID
+			after.AreaID = &proj.ID
 		}
 	}
 	if p.PlannedOn != nil {
@@ -233,7 +233,7 @@ func ApplyTaskPatch(ctx context.Context, db *store.Store, id int64, p TaskPatch,
 
 func sameTask(a, b store.Task) bool {
 	return a.Title == b.Title && a.Notes == b.Notes && a.Status == b.Status &&
-		samePtr(a.ProjectID, b.ProjectID) && sameDay(a.PlannedOn, b.PlannedOn) && sameDay(a.DueOn, b.DueOn)
+		samePtr(a.AreaID, b.AreaID) && sameDay(a.PlannedOn, b.PlannedOn) && sameDay(a.DueOn, b.DueOn)
 }
 
 func samePtr(a, b *int64) bool {
@@ -309,7 +309,7 @@ func TaskLine(t store.Task, loc *time.Location) string {
 
 // AddActivity validates and inserts one "what I did" row. Minutes stay nil
 // when the user did not say: the assistant never guesses durations.
-func AddActivity(ctx context.Context, db *store.Store, description string, minutes *int, onDay, project string, day time.Time, toolCallID, sourceMessageID *int64) (store.Activity, error) {
+func AddActivity(ctx context.Context, db *store.Store, description string, minutes *int, onDay, area string, day time.Time, toolCallID, sourceMessageID *int64) (store.Activity, error) {
 	description = strings.TrimSpace(description)
 	if description == "" {
 		return store.Activity{}, fmt.Errorf("%w: description is required", tools.ErrInvalid)
@@ -328,12 +328,12 @@ func AddActivity(ctx context.Context, db *store.Store, description string, minut
 		}
 	}
 	a := store.Activity{Day: d, Description: description, Minutes: minutes, ToolCallID: toolCallID, SourceMessageID: sourceMessageID}
-	if strings.TrimSpace(project) != "" {
-		p, err := db.EnsureProject(ctx, project)
+	if strings.TrimSpace(area) != "" {
+		p, err := db.EnsureArea(ctx, area)
 		if err != nil {
 			return store.Activity{}, err
 		}
-		a.ProjectID = &p.ID
+		a.AreaID = &p.ID
 	}
 	return db.AddActivity(ctx, a)
 }

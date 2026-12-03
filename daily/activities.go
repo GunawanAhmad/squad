@@ -24,7 +24,7 @@ func logActivityTool() *tools.Tool {
 				"description": map[string]any{"type": "string"},
 				"minutes":     map[string]any{"type": "integer", "description": "1-1440 in minutes, only if the user said it; convert: 2 hours -> 120"},
 				"day":         map[string]any{"type": "string", "description": "YYYY-MM-DD, today or yesterday"},
-				"project":     map[string]any{"type": "string"},
+				"area":        map[string]any{"type": "string"},
 				"task":        map[string]any{"type": "string", "description": "optional task id or title"},
 			},
 			"required": []string{"description"},
@@ -38,7 +38,7 @@ func logActivityTool() *tools.Tool {
 				Description string `json:"description"`
 				Minutes     *int   `json:"minutes"`
 				Day         string `json:"day"`
-				Project     string `json:"project"`
+				Area        string `json:"area"`
 				Task        string `json:"task"`
 			}
 			if err := json.Unmarshal([]byte(raw), &args); err != nil {
@@ -49,7 +49,7 @@ func logActivityTool() *tools.Tool {
 				id := env.ToolCallID
 				tcID = &id
 			}
-			a, err := AddActivity(ctx, env.DB, args.Description, args.Minutes, args.Day, args.Project, day, tcID, env.SourceMessageID)
+			a, err := AddActivity(ctx, env.DB, args.Description, args.Minutes, args.Day, args.Area, day, tcID, env.SourceMessageID)
 			if err != nil {
 				return tools.Result{}, err
 			}
@@ -86,9 +86,9 @@ func queryActivitiesTool() *tools.Tool {
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"from":    map[string]any{"type": "string", "description": "YYYY-MM-DD, today, yesterday (default today)"},
-				"to":      map[string]any{"type": "string", "description": "YYYY-MM-DD (default same as from)"},
-				"project": map[string]any{"type": "string"},
+				"from": map[string]any{"type": "string", "description": "YYYY-MM-DD, today, yesterday (default today)"},
+				"to":   map[string]any{"type": "string", "description": "YYYY-MM-DD (default same as from)"},
+				"area": map[string]any{"type": "string"},
 			},
 		},
 		Run: func(ctx context.Context, env tools.Env, raw string) (tools.Result, error) {
@@ -97,9 +97,9 @@ func queryActivitiesTool() *tools.Tool {
 				return tools.Result{}, err
 			}
 			var args struct {
-				From    string `json:"from"`
-				To      string `json:"to"`
-				Project string `json:"project"`
+				From string `json:"from"`
+				To   string `json:"to"`
+				Area string `json:"area"`
 			}
 			if err := json.Unmarshal([]byte(raw), &args); err != nil {
 				return tools.Result{}, fmt.Errorf("bad arguments: %w", err)
@@ -122,19 +122,19 @@ func queryActivitiesTool() *tools.Tool {
 				return tools.Result{}, fmt.Errorf("%w: range is longer than a year", tools.ErrInvalid)
 			}
 			f := store.ActivityFilter{From: &from, To: &to}
-			if strings.TrimSpace(args.Project) != "" {
-				projects, err := env.DB.Projects(ctx)
+			if strings.TrimSpace(args.Area) != "" {
+				areas, err := env.DB.Areas(ctx)
 				if err != nil {
 					return tools.Result{}, err
 				}
 				found := false
-				for _, p := range projects {
-					if strings.EqualFold(p.Name, args.Project) {
-						f.ProjectID, found = &p.ID, true
+				for _, p := range areas {
+					if strings.EqualFold(p.Name, args.Area) {
+						f.AreaID, found = &p.ID, true
 					}
 				}
 				if !found {
-					return text("no project named " + args.Project), nil
+					return text("no area named " + args.Area), nil
 				}
 			}
 			acts, err := env.DB.Activities(ctx, f)

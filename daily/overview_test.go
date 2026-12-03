@@ -15,11 +15,11 @@ func TestGetOverview(t *testing.T) {
 	env, _ := storetest.ToolEnv(t, db, "get_overview")
 	ctx := context.Background()
 
-	work, err := db.EnsureProject(ctx, "work")
+	work, err := db.EnsureArea(ctx, "work")
 	if err != nil {
 		t.Fatal(err)
 	}
-	home, err := db.EnsureProject(ctx, "home")
+	home, err := db.EnsureArea(ctx, "home")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,11 +39,11 @@ func TestGetOverview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	add := func(desc string, minutes int, dayOffset int, project *int64) {
+	add := func(desc string, minutes int, dayOffset int, area *int64) {
 		t.Helper()
 		m := minutes
 		if _, err := db.AddActivity(ctx, store.Activity{
-			Description: desc, Minutes: &m, Day: env.Day.AddDate(0, 0, dayOffset), ProjectID: project,
+			Description: desc, Minutes: &m, Day: env.Day.AddDate(0, 0, dayOffset), AreaID: area,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestGetOverview(t *testing.T) {
 	add("month home", 60, -10, &home.ID)
 	add("month work", 30, -20, &work.ID)
 	add("too old", 999, -40, &work.ID)
-	add("no project", 15, -1, nil)
+	add("no area", 15, -1, nil)
 
 	if _, err := db.AddFact(ctx, store.Fact{CharacterID: env.CharacterID,
 		Text: "prefers tea", Category: "preference", ValidFrom: env.Day.AddDate(0, 0, -10),
@@ -90,11 +90,11 @@ func TestGetOverview(t *testing.T) {
 		"open plans (20 total)",
 		"+5 more open plans",
 		"call list_tasks",
-		"minutes per project, last 7 days",
+		"minutes per area, last 7 days",
 		"- work: 120 min",
-		"- (no project): 15 min",
+		"- (no area): 15 min",
 		"total: 135 min",
-		"minutes per project, last 30 days",
+		"minutes per area, last 30 days",
 		"- work: 150 min",
 		"- home: 60 min",
 		"total: 225 min",
@@ -119,30 +119,30 @@ func TestGetOverview(t *testing.T) {
 	}
 }
 
-func TestOverviewProjectCap(t *testing.T) {
+func TestOverviewAreaCap(t *testing.T) {
 	db := storetest.New(t)
 	env, _ := storetest.ToolEnv(t, db, "get_overview")
 	ctx := context.Background()
 	for i := 1; i <= 12; i++ {
-		name := fmt.Sprintf("project %02d", i)
-		p, err := db.EnsureProject(ctx, name)
+		name := fmt.Sprintf("area %02d", i)
+		p, err := db.EnsureArea(ctx, name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		m := 1
 		if _, err := db.AddActivity(ctx, store.Activity{
-			Description: "work", Minutes: &m, Day: env.Day, ProjectID: &p.ID,
+			Description: "work", Minutes: &m, Day: env.Day, AreaID: &p.ID,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	res := runTool(t, env, "get_overview", `{}`)
-	if !strings.Contains(res.Text, "+2 more projects") {
-		t.Fatalf("project cap missing:\n%s", res.Text)
+	if !strings.Contains(res.Text, "+2 more areas") {
+		t.Fatalf("area cap missing:\n%s", res.Text)
 	}
 	if n := strings.Count(res.Text, ": 1 min\n"); n != 20 {
-		// 10 projects in each of the 7-day and 30-day blocks.
-		t.Fatalf("expected 10 projects per period, got %d:\n%s", n, res.Text)
+		// 10 areas in each of the 7-day and 30-day blocks.
+		t.Fatalf("expected 10 areas per period, got %d:\n%s", n, res.Text)
 	}
 }
 
@@ -168,7 +168,7 @@ func TestOverviewWindows(t *testing.T) {
 	db := storetest.New(t)
 	env, _ := storetest.ToolEnv(t, db, "get_overview")
 	ctx := context.Background()
-	p, err := db.EnsureProject(ctx, "work")
+	p, err := db.EnsureArea(ctx, "work")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestOverviewWindows(t *testing.T) {
 		t.Helper()
 		m := minutes
 		if _, err := db.AddActivity(ctx, store.Activity{
-			Description: "work", Minutes: &m, Day: env.Day.AddDate(0, 0, offset), ProjectID: &p.ID,
+			Description: "work", Minutes: &m, Day: env.Day.AddDate(0, 0, offset), AreaID: &p.ID,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -186,7 +186,7 @@ func TestOverviewWindows(t *testing.T) {
 	add(-29, 30) // outside 7, inside 30
 	add(-30, 40) // outside both
 	res := runTool(t, env, "get_overview", `{}`)
-	if !strings.Contains(res.Text, "minutes per project, last 7 days") ||
+	if !strings.Contains(res.Text, "minutes per area, last 7 days") ||
 		!strings.Contains(res.Text, "total: 10 min") ||
 		!strings.Contains(res.Text, "total: 60 min") {
 		t.Fatalf("window totals wrong:\n%s", res.Text)

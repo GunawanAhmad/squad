@@ -18,13 +18,13 @@ func TestTasks(t *testing.T) {
 	s := storetest.New(t)
 	ctx := context.Background()
 
-	proj, err := s.EnsureProject(ctx, "API refactor")
+	proj, err := s.EnsureArea(ctx, "API refactor")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := s.EnsureProject(ctx, "api refactor") // unique on lower(name)
+	again, err := s.EnsureArea(ctx, "api refactor") // unique on lower(name)
 	if err != nil || again.ID != proj.ID || again.Name != "API refactor" {
-		t.Fatalf("project upsert: %+v, %v", again, err)
+		t.Fatalf("area upsert: %+v, %v", again, err)
 	}
 
 	planned := day(2026, 12, 1)
@@ -32,7 +32,7 @@ func TestTasks(t *testing.T) {
 	today := day(2026, 12, 2)
 	done := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
 
-	t1, err := s.CreateTask(ctx, store.Task{Title: "write tests", PlannedOn: &planned, ProjectID: &proj.ID, DueOn: &due})
+	t1, err := s.CreateTask(ctx, store.Task{Title: "write tests", PlannedOn: &planned, AreaID: &proj.ID, DueOn: &due})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestTasks(t *testing.T) {
 	}
 
 	got, err := s.GetTask(ctx, t1.ID)
-	if err != nil || got.Title != "write tests" || got.ProjectID == nil || *got.ProjectID != proj.ID {
+	if err != nil || got.Title != "write tests" || got.AreaID == nil || *got.AreaID != proj.ID {
 		t.Fatalf("get task: %+v, %v", got, err)
 	}
 	if _, err := s.GetTask(ctx, 9999); err != store.ErrNotFound {

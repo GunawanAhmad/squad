@@ -611,35 +611,35 @@ func defaultSeed() seedData {
 }
 
 func seed(ctx context.Context, db *store.Store, s seedData) error {
-	projectIDs := map[string]int64{}
-	projectID := func(name string) (*int64, error) {
+	areaIDs := map[string]int64{}
+	areaID := func(name string) (*int64, error) {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			return nil, nil
 		}
-		if id, ok := projectIDs[strings.ToLower(name)]; ok {
+		if id, ok := areaIDs[strings.ToLower(name)]; ok {
 			return &id, nil
 		}
-		p, err := db.EnsureProject(ctx, name)
+		p, err := db.EnsureArea(ctx, name)
 		if err != nil {
 			return nil, err
 		}
-		projectIDs[strings.ToLower(name)] = p.ID
+		areaIDs[strings.ToLower(name)] = p.ID
 		id := p.ID
 		return &id, nil
 	}
-	for _, name := range s.projects {
-		if _, err := projectID(name); err != nil {
+	for _, name := range s.areas {
+		if _, err := areaID(name); err != nil {
 			return err
 		}
 	}
 	for _, t := range s.tasks {
 		planned := t.PlannedOn
-		pid, err := projectID(t.Project)
+		pid, err := areaID(t.Area)
 		if err != nil {
 			return err
 		}
-		task := store.Task{Title: t.Title, ProjectID: pid, PlannedOn: &planned, Status: t.Status, TimesMoved: t.TimesMoved}
+		task := store.Task{Title: t.Title, AreaID: pid, PlannedOn: &planned, Status: t.Status, TimesMoved: t.TimesMoved}
 		if t.Status == "done" {
 			done := evalNow
 			task.CompletedAt = &done
@@ -650,11 +650,11 @@ func seed(ctx context.Context, db *store.Store, s seedData) error {
 	}
 	for _, a := range s.activities {
 		day := evalDay.AddDate(0, 0, a.DayOffset)
-		pid, err := projectID(a.Project)
+		pid, err := areaID(a.Area)
 		if err != nil {
 			return err
 		}
-		if _, err := db.AddActivity(ctx, store.Activity{Day: day, Description: a.Description, Minutes: a.Minutes, ProjectID: pid}); err != nil {
+		if _, err := db.AddActivity(ctx, store.Activity{Day: day, Description: a.Description, Minutes: a.Minutes, AreaID: pid}); err != nil {
 			return err
 		}
 	}
@@ -1154,7 +1154,7 @@ func runGroundingSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec
 
 // judgeGroundingAnswer checks the two hard requirements without another model
 // call: a focus answer has at most three suggestions, each naming a seeded
-// plan/fact/activity/project, and no number appears outside the tool result and
+// plan/fact/activity/area, and no number appears outside the tool result and
 // seeded records. Summaries are checked for invented numbers, not suggestions.
 func judgeGroundingAnswer(c groundingCase, toolText, seedText, answer string) (bool, string) {
 	lower := strings.ToLower(answer)
@@ -1250,8 +1250,8 @@ func citesAllowed(s string, allowed []string) bool {
 // its context, so a real activity name/date is not mistaken for invention.
 func describeSeed(sd seedData) string {
 	var b strings.Builder
-	for _, p := range sd.projects {
-		fmt.Fprintf(&b, "project: %s\n", p)
+	for _, p := range sd.areas {
+		fmt.Fprintf(&b, "area: %s\n", p)
 	}
 	for _, t := range sd.tasks {
 		planned := "no date"
@@ -1267,8 +1267,8 @@ func describeSeed(sd seedData) string {
 			minutes = *a.Minutes
 		}
 		fmt.Fprintf(&b, "activity: %s on %s, %d min", a.Description, day, minutes)
-		if a.Project != "" {
-			fmt.Fprintf(&b, ", project %s", a.Project)
+		if a.Area != "" {
+			fmt.Fprintf(&b, ", area %s", a.Area)
 		}
 		b.WriteString("\n")
 	}

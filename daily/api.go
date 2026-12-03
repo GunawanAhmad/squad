@@ -395,8 +395,8 @@ func taskJSON(t store.Task) map[string]any {
 	if t.DueOn != nil {
 		out["dueOn"] = store.DayString(*t.DueOn)
 	}
-	if t.ProjectID != nil {
-		out["projectId"] = *t.ProjectID
+	if t.AreaID != nil {
+		out["areaId"] = *t.AreaID
 	}
 	if t.CompletedAt != nil {
 		out["completedAt"] = *t.CompletedAt
@@ -414,8 +414,8 @@ func activityJSON(a store.Activity) map[string]any {
 	if a.Minutes != nil {
 		out["minutes"] = *a.Minutes
 	}
-	if a.ProjectID != nil {
-		out["projectId"] = *a.ProjectID
+	if a.AreaID != nil {
+		out["areaId"] = *a.AreaID
 	}
 	if a.ToolCallID != nil {
 		out["toolCallId"] = *a.ToolCallID

@@ -16,7 +16,7 @@ import (
 // seven-day digest. It is built from rows, never from an LLM call.
 type Records struct {
 	Day             time.Time
-	Projects        []string
+	Areas           []string
 	TodayPlans      []store.Task
 	EarlierOpen     []store.Task
 	EarlierOpenMore int // open plans from earlier days beyond the cap
@@ -52,7 +52,7 @@ type RecordsStore interface {
 	Tasks(ctx context.Context, f store.TaskFilter) ([]store.Task, error)
 	Activities(ctx context.Context, f store.ActivityFilter) ([]store.Activity, error)
 	Reminders(ctx context.Context, f store.ReminderFilter) ([]store.Reminder, error)
-	Projects(ctx context.Context) ([]store.Project, error)
+	Areas(ctx context.Context) ([]store.Area, error)
 	NotedFacts(ctx context.Context, characterID string, since time.Time, limit int) ([]store.Fact, error)
 }
 
@@ -98,10 +98,10 @@ func LoadRecords(ctx context.Context, rs RecordsStore, characterID string, day t
 		rec.TodayReminders = reminders
 	}
 
-	projects, err := rs.Projects(ctx)
+	areas, err := rs.Areas(ctx)
 	if err == nil {
-		for _, p := range projects {
-			rec.Projects = append(rec.Projects, p.Name)
+		for _, p := range areas {
+			rec.Areas = append(rec.Areas, p.Name)
 		}
 	}
 
@@ -189,8 +189,8 @@ func (r Records) PromptParts(loc *time.Location, dayStartsAt time.Duration, now 
 		clock(dayStartsAt), clock(dayStartsAt), r.Day.Format("Monday 2 January 2006"), clock(dayStartsAt))
 	fmt.Fprintf(&b, "Now: %s\n", now.In(loc).Format("15:04"))
 
-	if len(r.Projects) > 0 {
-		fmt.Fprintf(&b, "Projects: %s\n", strings.Join(r.Projects, ", "))
+	if len(r.Areas) > 0 {
+		fmt.Fprintf(&b, "Areas: %s\n", strings.Join(r.Areas, ", "))
 	}
 
 	if len(r.TodayPlans) == 0 {

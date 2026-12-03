@@ -16,12 +16,12 @@ import (
 // the persona is not allowed to recompute or estimate them.
 
 const (
-	overviewPlanCap    = 15
-	overviewProjectCap = 10
-	overviewGoalCap    = 10
+	overviewPlanCap = 15
+	overviewAreaCap = 10
+	overviewGoalCap = 10
 )
 
-type projectTotal struct {
+type areaTotal struct {
 	Name    string
 	Minutes int
 }
@@ -30,7 +30,7 @@ func overviewTool() *tools.Tool {
 	return &tools.Tool{
 		Name:        "get_overview",
 		Private:     true,
-		Description: "Read-only overview before suggesting what to focus on: open plans with their age and times moved, minutes per project for the last 7 and 30 days, and active goal facts. Call this before giving focus advice; cite the plan or fact behind each suggestion and never invent numbers.",
+		Description: "Read-only overview before suggesting what to focus on: open plans with their age and times moved, minutes per area for the last 7 and 30 days, and active goal facts. Call this before giving focus advice; cite the plan or fact behind each suggestion and never invent numbers.",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 		Run: func(ctx context.Context, env tools.Env, _ string) (tools.Result, error) {
 			day, err := tools.RecordDay(env)
@@ -41,12 +41,12 @@ func overviewTool() *tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			projects, err := env.DB.Projects(ctx)
+			areas, err := env.DB.Areas(ctx)
 			if err != nil {
 				return tools.Result{}, err
 			}
-			names := make(map[int64]string, len(projects))
-			for _, p := range projects {
+			names := make(map[int64]string, len(areas))
+			for _, p := range areas {
 				names[p.ID] = p.Name
 			}
 			from7 := day.AddDate(0, 0, -6)
@@ -69,8 +69,8 @@ func overviewTool() *tools.Tool {
 			var b strings.Builder
 			fmt.Fprintf(&b, "today: %s\n", store.DayString(day))
 			writePlans(&b, plans, day)
-			writeProjectTotals(&b, "minutes per project, last 7 days ("+store.DayString(from7)+".."+store.DayString(day)+")", minutesByProject(acts7, names))
-			writeProjectTotals(&b, "minutes per project, last 30 days ("+store.DayString(from30)+".."+store.DayString(day)+")", minutesByProject(acts30, names))
+			writeAreaTotals(&b, "minutes per area, last 7 days ("+store.DayString(from7)+".."+store.DayString(day)+")", minutesByArea(acts7, names))
+			writeAreaTotals(&b, "minutes per area, last 30 days ("+store.DayString(from30)+".."+store.DayString(day)+")", minutesByArea(acts30, names))
 			writeGoals(&b, goals)
 			return text(b.String()), nil
 		},
@@ -107,7 +107,7 @@ func writePlans(b *strings.Builder, plans []store.Task, day time.Time) {
 	}
 }
 
-func writeProjectTotals(b *strings.Builder, label string, totals []projectTotal) {
+func writeAreaTotals(b *strings.Builder, label string, totals []areaTotal) {
 	if len(totals) == 0 {
 		fmt.Fprintf(b, "%s: no minutes recorded\n", label)
 		return
@@ -117,7 +117,7 @@ func writeProjectTotals(b *strings.Builder, label string, totals []projectTotal)
 	total := 0
 	for _, t := range totals {
 		total += t.Minutes
-		if shown == overviewProjectCap {
+		if shown == overviewAreaCap {
 			continue
 		}
 		fmt.Fprintf(b, "- %s: %d min\n", t.Name, t.Minutes)
@@ -125,7 +125,7 @@ func writeProjectTotals(b *strings.Builder, label string, totals []projectTotal)
 	}
 	fmt.Fprintf(b, "total: %d min\n", total)
 	if len(totals) > shown {
-		fmt.Fprintf(b, "+%d more projects\n", len(totals)-shown)
+		fmt.Fprintf(b, "+%d more areas\n", len(totals)-shown)
 	}
 }
 
@@ -154,23 +154,23 @@ func daysBetween(earlier, later time.Time) int {
 	return int(store.Day(later).Sub(store.Day(earlier)).Hours() / 24)
 }
 
-func minutesByProject(acts []store.Activity, names map[int64]string) []projectTotal {
+func minutesByArea(acts []store.Activity, names map[int64]string) []areaTotal {
 	byName := map[string]int{}
 	for _, a := range acts {
 		if a.Minutes == nil {
 			continue
 		}
-		name := "(no project)"
-		if a.ProjectID != nil {
-			if n, ok := names[*a.ProjectID]; ok {
+		name := "(no area)"
+		if a.AreaID != nil {
+			if n, ok := names[*a.AreaID]; ok {
 				name = n
 			}
 		}
 		byName[name] += *a.Minutes
 	}
-	out := make([]projectTotal, 0, len(byName))
+	out := make([]areaTotal, 0, len(byName))
 	for name, minutes := range byName {
-		out = append(out, projectTotal{Name: name, Minutes: minutes})
+		out = append(out, areaTotal{Name: name, Minutes: minutes})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Minutes != out[j].Minutes {

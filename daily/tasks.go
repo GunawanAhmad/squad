@@ -39,7 +39,7 @@ func planTasksTool() *tools.Tool {
 						"properties": map[string]any{
 							"title":     map[string]any{"type": "string"},
 							"notes":     map[string]any{"type": "string"},
-							"project":   map[string]any{"type": "string"},
+							"area":      map[string]any{"type": "string"},
 							"plannedOn": map[string]any{"type": "string", "description": "YYYY-MM-DD, today or tomorrow"},
 						},
 						"required": []string{"title"},
@@ -57,7 +57,7 @@ func planTasksTool() *tools.Tool {
 				Tasks []struct {
 					Title     string `json:"title"`
 					Notes     string `json:"notes"`
-					Project   string `json:"project"`
+					Area      string `json:"area"`
 					PlannedOn string `json:"plannedOn"`
 				} `json:"tasks"`
 			}
@@ -79,7 +79,7 @@ func planTasksTool() *tools.Tool {
 					id := env.ToolCallID
 					tcID = &id
 				}
-				t, err := CreateTask(ctx, env.DB, in.Title, in.Notes, in.PlannedOn, in.Project, day, tcID, env.SourceMessageID)
+				t, err := CreateTask(ctx, env.DB, in.Title, in.Notes, in.PlannedOn, in.Area, day, tcID, env.SourceMessageID)
 				if err != nil {
 					return tools.Result{}, err
 				}
@@ -110,11 +110,11 @@ func updateTaskTool() *tools.Tool {
 	props["status"] = map[string]any{"type": "string", "enum": []string{"open", "done", "dropped"}}
 	props["plannedOn"] = map[string]any{"type": "string", "description": "YYYY-MM-DD, today, tomorrow, or empty to clear"}
 	props["dueOn"] = map[string]any{"type": "string"}
-	props["project"] = map[string]any{"type": "string"}
+	props["area"] = map[string]any{"type": "string"}
 
 	return &tools.Tool{
 		Name:        "update_task",
-		Description: "Change an existing task: new title, notes, day, status or project (\"move X to Monday\", \"X is tomorrow\", \"rename X\"). Moving a task to a later day counts as a slip. If a title matches more than one task, you get candidates: ask which one.",
+		Description: "Change an existing task: new title, notes, day, status or area (\"move X to Monday\", \"X is tomorrow\", \"rename X\"). Moving a task to a later day counts as a slip. If a title matches more than one task, you get candidates: ask which one.",
 		Parameters:  params,
 		Run: func(ctx context.Context, env tools.Env, raw string) (tools.Result, error) {
 			day, err := tools.RecordDay(env)
@@ -219,7 +219,7 @@ func listTasksTool() *tools.Tool {
 			"properties": map[string]any{
 				"status":    map[string]any{"type": "string", "enum": []string{"open", "done", "dropped", "all"}},
 				"plannedOn": map[string]any{"type": "string", "description": "YYYY-MM-DD, today, tomorrow, or all (default)"},
-				"project":   map[string]any{"type": "string"},
+				"area":      map[string]any{"type": "string"},
 				"limit":     map[string]any{"type": "integer", "description": "default 50"},
 			},
 		},
@@ -231,7 +231,7 @@ func listTasksTool() *tools.Tool {
 			var args struct {
 				Status    string `json:"status"`
 				PlannedOn string `json:"plannedOn"`
-				Project   string `json:"project"`
+				Area      string `json:"area"`
 				Limit     int    `json:"limit"`
 			}
 			if err := json.Unmarshal([]byte(raw), &args); err != nil {
@@ -257,18 +257,18 @@ func listTasksTool() *tools.Tool {
 				}
 				f.PlannedOn = &d
 			}
-			if strings.TrimSpace(args.Project) != "" {
-				projects, err := env.DB.Projects(ctx)
+			if strings.TrimSpace(args.Area) != "" {
+				areas, err := env.DB.Areas(ctx)
 				if err != nil {
 					return tools.Result{}, err
 				}
-				for _, p := range projects {
-					if strings.EqualFold(p.Name, args.Project) {
-						f.ProjectID = &p.ID
+				for _, p := range areas {
+					if strings.EqualFold(p.Name, args.Area) {
+						f.AreaID = &p.ID
 					}
 				}
-				if f.ProjectID == nil {
-					return text("no project named " + args.Project), nil
+				if f.AreaID == nil {
+					return text("no area named " + args.Area), nil
 				}
 			}
 			tasks, err := env.DB.Tasks(ctx, f)

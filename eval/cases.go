@@ -156,7 +156,7 @@ var adviceCases = []adviceCase{
 }
 
 type seedData struct {
-	projects     []string
+	areas        []string
 	tasks        []seedTask
 	activities   []seedActivity
 	facts        []seedFact
@@ -165,7 +165,7 @@ type seedData struct {
 
 type seedTask struct {
 	Title      string
-	Project    string
+	Area       string
 	PlannedOn  time.Time
 	Status     string
 	TimesMoved int
@@ -173,7 +173,7 @@ type seedTask struct {
 
 type seedActivity struct {
 	Description string
-	Project     string
+	Area        string
 	Minutes     *int
 	DayOffset   int
 }
