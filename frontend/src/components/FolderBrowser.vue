@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue';
-import { listDirs, type DirListing } from '../coding';
+import { listDirs, type DirListing } from '../projects';
 import AppIcon from './AppIcon.vue';
 
 // A folder picker the server drives: a browser's own picker never tells the

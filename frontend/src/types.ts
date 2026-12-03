@@ -40,7 +40,7 @@ export interface Conversation { id: string; characterId: string; createdAt: stri
 // A group conversation (handlers_rooms.go). Members are character ids; you are
 // always in it but never listed.
 // session is the current session number; older ones (0..session-1) stay readable.
-export interface Room { id: string; name: string; members: string[]; session: number; createdAt: string }
+export interface Room { id: string; name: string; kind: 'social' | 'project'; members: string[]; session: number; createdAt: string }
 
 // One row from GET /api/conversations/{id}/messages.
 export interface StoredMessage {

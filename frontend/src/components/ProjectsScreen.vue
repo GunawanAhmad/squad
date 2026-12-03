@@ -1,20 +1,39 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
-import { addProject, codingStatus, listProjects, removeProject, type CodingStatus, type DirListing, type Project } from '../coding';
-import { ask, errorToast, toast } from '../ui';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { codingStatus, type CodingStatus } from '../coding';
+import { createProject, listProjects, type Project } from '../projects';
+import { discretionBand } from '../labels';
+import { errorToast, toast } from '../ui';
 import AppButton from './AppButton.vue';
 import AppDialog from './AppDialog.vue';
 import AppIcon from './AppIcon.vue';
 import FolderBrowser from './FolderBrowser.vue';
+import type { Character } from '../types';
 
-// Folders coders may work in. A coder runs like your own terminal.
-const emit = defineEmits<{ added: [Project] }>();
+// Projects: a name, an optional folder, and the characters you invite. Coding
+// happens in a project's chat; a 1:1 chat is conversation only.
+const props = defineProps<{ chars: Character[] }>();
+const emit = defineEmits<{ open: [Project] }>();
 
 const projects = ref<Project[]>([]);
 const loaded = ref(false);
 const status = ref<CodingStatus | null>(null);
 const dialog = ref<InstanceType<typeof AppDialog>>();
-const draft = reactive({ path: '~', name: '', saving: false, error: '' });
+const draft = reactive({ path: '', name: '', members: [] as string[], saving: false, error: '' });
+
+const memberChars = computed(() => props.chars.filter((c) => draft.members.includes(c.id)));
+const defaultName = computed(() => memberChars.value.map((c) => c.name).join(', ').slice(0, 60));
+
+// Names that more than one character has get their tagline to tell them apart.
+const dupNames = computed(() => {
+  const seen = new Map<string, number>();
+  for (const c of props.chars) seen.set(c.name, (seen.get(c.name) ?? 0) + 1);
+  return new Set([...seen].filter(([, n]) => n > 1).map(([n]) => n));
+});
+
+function membersOf(p: Project): Character[] {
+  return p.room.members.map((id) => props.chars.find((c) => c.id === id)).filter((c): c is Character => !!c);
+}
 
 onMounted(async () => {
   try {
@@ -28,43 +47,32 @@ onMounted(async () => {
 });
 
 function startAdd() {
-  Object.assign(draft, { path: '~', name: '', saving: false, error: '' });
+  Object.assign(draft, { path: '', name: '', members: [], saving: false, error: '' });
   dialog.value?.open();
 }
 
-function picked(l: DirListing) {
-  draft.name = l.path.split('/').pop() ?? '';
+function toggle(id: string) {
+  draft.members = draft.members.includes(id) ? draft.members.filter((x) => x !== id) : [...draft.members, id];
 }
 
 async function save() {
+  if (!draft.members.length) return;
   draft.saving = true;
   draft.error = '';
   try {
-    const p = await addProject({ path: draft.path, name: draft.name, defaultMode: 'direct' });
-    projects.value = [...projects.value, p].sort((a, b) => a.name.localeCompare(b.name));
+    const p = await createProject({
+      name: draft.name.trim() || defaultName.value,
+      path: draft.path.trim() || undefined,
+      members: draft.members,
+    });
+    projects.value = [p, ...projects.value];
     dialog.value?.close();
-    emit('added', p);
-    toast(`${p.name} added.`);
+    toast(`${p.name} created.`);
+    emit('open', p);
   } catch (err) {
     draft.error = (err as Error).message;
   } finally {
     draft.saving = false;
-  }
-}
-
-async function remove(p: Project) {
-  const ok = await ask({
-    title: `Remove ${p.name}?`,
-    body: 'Coders stop working in this folder. Nothing in the folder is deleted.',
-    confirm: 'Remove',
-    danger: true,
-  });
-  if (!ok) return;
-  try {
-    await removeProject(p.id);
-    projects.value = projects.value.filter((x) => x.id !== p.id);
-  } catch (err) {
-    errorToast(err); // "A task is open on this project."
   }
 }
 </script>
@@ -76,13 +84,13 @@ async function remove(p: Project) {
         <h1 class="page-title">
           Projects
         </h1>
-        <p>Folders your coders may work in. A coder runs like your own terminal: it can read and change any file you can, and use your keys and logins.</p>
+        <p>Work happens in projects: a chat with the characters you invite, and an optional folder your coders work in. A coder runs like your own terminal.</p>
       </div>
       <AppButton
         variant="primary"
         @click="startAdd"
       >
-        <AppIcon name="plus" /> Add a project
+        <AppIcon name="plus" /> New project
       </AppButton>
     </header>
     <div
@@ -96,7 +104,7 @@ async function remove(p: Project) {
         v-if="loaded && !projects.length"
         class="muted"
       >
-        No projects yet. Add a folder to let a coder work in it.
+        No projects yet. Create one to give your characters a place to work.
       </p>
       <ul class="project-list">
         <li
@@ -104,7 +112,11 @@ async function remove(p: Project) {
           :key="p.id"
           class="project"
         >
-          <div class="project-main">
+          <button
+            type="button"
+            class="project-main"
+            @click="emit('open', p)"
+          >
             <h2 class="project-name">
               {{ p.name }}
               <span
@@ -118,13 +130,18 @@ async function remove(p: Project) {
                 title="Commands run without asking"
               >Auto</span>
             </h2>
-            <code class="project-path">{{ p.path }}</code>
-          </div>
-          <AppButton
-            variant="ghost"
-            @click="remove(p)"
-          >
-            Remove
+            <code
+              v-if="p.path"
+              class="project-path"
+            >{{ p.path }}</code>
+            <span
+              v-else
+              class="muted project-path"
+            >No folder</span>
+            <span class="project-members">{{ membersOf(p).map((m) => m.name).join(' · ') || 'No members' }}</span>
+          </button>
+          <AppButton @click="emit('open', p)">
+            Open
           </AppButton>
         </li>
       </ul>
@@ -132,45 +149,53 @@ async function remove(p: Project) {
 
     <AppDialog
       ref="dialog"
-      title="Add a project"
+      title="New project"
     >
       <form
         class="stack"
         @submit.prevent="save"
       >
-        <FolderBrowser
-          v-model="draft.path"
-          @picked="picked"
-        />
+        <div
+          class="chips"
+          role="group"
+          aria-labelledby="project-members"
+        >
+          <span
+            id="project-members"
+            class="label"
+          >Members · one or more</span>
+          <button
+            v-for="c in chars"
+            :key="c.id"
+            type="button"
+            class="chip"
+            :style="{ '--accent': c.ui.accentColor }"
+            :aria-pressed="draft.members.includes(c.id)"
+            :title="`${c.ui.tagline} · discretion ${c.discretion}/10: ${discretionBand(c.discretion)}`"
+            @click="toggle(c.id)"
+          >
+            <span class="dot" />
+            {{ c.name }}<span
+              v-if="dupNames.has(c.name)"
+              class="muted"
+            >· {{ c.ui.tagline }}</span>
+          </button>
+        </div>
         <label class="field">
-          <span class="label">Name</span>
+          <span class="label">Name <span class="muted">· optional</span></span>
           <input
             v-model="draft.name"
             type="text"
-            placeholder="my-project"
+            maxlength="60"
+            :placeholder="defaultName || 'Named after its members if left blank'"
           >
         </label>
-        <fieldset class="field mode">
-          <legend class="label">
-            Default mode
-          </legend>
-          <label class="field inline-field">
-            <input
-              type="radio"
-              checked
-              name="mode"
-            >
-            <span>Direct: the coder edits the folder itself</span>
-          </label>
-          <label class="field inline-field disabled">
-            <input
-              type="radio"
-              disabled
-              name="mode"
-            >
-            <span>Isolated: a copy on its own branch <span class="muted">· comes in the next update</span></span>
-          </label>
-        </fieldset>
+        <details class="field">
+          <summary class="label">
+            Folder <span class="muted">· optional; coders work in it</span>
+          </summary>
+          <FolderBrowser v-model="draft.path" />
+        </details>
         <p
           v-if="draft.error"
           class="hint error"
@@ -178,12 +203,15 @@ async function remove(p: Project) {
           {{ draft.error }}
         </p>
         <div class="dialog-actions">
+          <span
+            v-if="!draft.members.length"
+            class="hint"
+          >Pick at least one member</span>
           <AppButton
             variant="primary"
-            type="submit"
-            :disabled="draft.saving"
+            :disabled="draft.saving || !draft.members.length"
           >
-            {{ draft.saving ? 'Adding…' : 'Add project' }}
+            {{ draft.saving ? 'Creating…' : 'Create project' }}
           </AppButton>
         </div>
       </form>
@@ -195,11 +223,11 @@ async function remove(p: Project) {
 @reference "../style.css";
 
 .project-list { @apply flex flex-col gap-2 m-0 p-0 list-none; }
-.project { @apply flex items-start gap-3 p-4 border border-line rounded-lg bg-surface; }
-.project-main { @apply flex flex-col items-start gap-1 flex-1 min-w-0; }
+.project { @apply flex items-start gap-3 p-2 border border-line rounded-lg bg-surface; }
+.project-main { @apply flex flex-col items-start gap-1 flex-1 min-w-0 p-2 border-0 rounded-md bg-transparent text-left text-text cursor-pointer; }
+.project-main:hover { @apply bg-hover; }
 .project-name { @apply flex items-center gap-2 m-0 text-[15px] font-semibold; }
 .project-path { @apply max-w-full truncate text-muted text-[12.5px]; }
+.project-members { @apply text-muted text-[12.5px]; }
 .tag { @apply px-1.5 rounded-full border border-line text-muted text-[11px] font-normal; }
-.mode { @apply m-0 p-0 border-0; }
-.disabled { @apply text-muted; }
 </style>

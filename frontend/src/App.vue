@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api } from './api';
 import { readable } from './color';
 import { askNotify, daily, startDaily } from './daily';
@@ -13,20 +13,24 @@ import ChatScreen from './components/ChatScreen.vue';
 import HomeScreen from './components/HomeScreen.vue';
 import AppIcon from './components/AppIcon.vue';
 import MarketplaceScreen from './components/MarketplaceScreen.vue';
+import ProjectScreen from './components/ProjectScreen.vue';
 import ProjectsScreen from './components/ProjectsScreen.vue';
 import MemoryScreen from './components/MemoryScreen.vue';
 import ModelsScreen from './components/ModelsScreen.vue';
 import NewCharacterForm from './components/NewCharacterForm.vue';
 import NewRoomForm from './components/NewRoomForm.vue';
 import RoomScreen from './components/RoomScreen.vue';
+import TaskThread from './components/TaskThread.vue';
 import type { Character, Room } from './types';
 
-type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models' | 'projects';
+type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models' | 'projects' | 'project' | 'task';
 const screen = ref<Screen>('home');
 const chars = ref<Character[]>([]);
 const rooms = ref<Room[]>([]);
 const current = ref<Character | null>(null);
 const currentRoom = ref<Room | null>(null);
+const currentProjectId = ref(0);
+const currentTaskId = ref(0);
 const memoryId = ref('');
 const conversation = ref(''); // the chat's open thread, as the URL shows it
 const chatKey = ref(0); // a new key opens a fresh chat: another character, or a thread from the URL
@@ -45,6 +49,8 @@ watch(theme, () => {
 const roomMembers = (r: Room) =>
   r.members.map((id) => chars.value.find((c) => c.id === id)).filter((c): c is Character => !!c);
 
+onUnmounted(() => document.removeEventListener('click', onLink));
+
 onMounted(async () => {
   try {
     chars.value = (await api<Character[]>('/api/characters')).map(withAccent);
@@ -58,6 +64,7 @@ onMounted(async () => {
   }
   route();
   window.addEventListener('popstate', route);
+  document.addEventListener('click', onLink);
   // The poll runs with or without a daily agent: it also drives every
   // character's day close. The daily agent may be installed later.
   startDaily(() => {
@@ -75,6 +82,8 @@ const path = computed(() => {
     case 'home': return '/';
     case 'chat': return current.value ? at(current.value.id, conversation.value) : '/';
     case 'room': return currentRoom.value ? at('rooms', currentRoom.value.id) : '/';
+    case 'project': return currentProjectId.value ? at('projects', String(currentProjectId.value)) : '/projects';
+    case 'task': return currentTaskId.value ? at('tasks', String(currentTaskId.value)) : '/projects';
     case 'memory': return at('memory', memoryId.value);
     default: return at(screen.value);
   }
@@ -92,7 +101,10 @@ function route() {
   const [first = '', second = ''] = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const c = chars.value.find((x) => x.id === first);
   const r = rooms.value.find((x) => x.id === second);
+  const id = Number(second);
   if (first === 'rooms' && r) openRoom(r);
+  else if (first === 'tasks' && id > 0) openTask(id);
+  else if (first === 'projects' && id > 0) openProject(id);
   else if (first === 'memory') openMemory(second || undefined);
   else if (first === 'about' || first === 'models' || first === 'marketplace' || first === 'projects') go(first);
   else if (c) pick(c, second);
@@ -122,6 +134,28 @@ function openRoom(r: Room) {
 
 function home() {
   screen.value = 'home';
+}
+
+function openProject(id: number) {
+  currentProjectId.value = id;
+  go('project');
+}
+
+function openTask(id: number) {
+  currentTaskId.value = id;
+  go('task');
+}
+
+// Markdown replies link "task #N" to /tasks/N; keep those links inside the app
+// instead of opening a new tab.
+function onLink(e: MouseEvent) {
+  const a = (e.target as HTMLElement | null)?.closest('a');
+  const href = a?.getAttribute('href') ?? '';
+  const m = /^\/(tasks|projects)\/(\d+)$/.exec(href);
+  if (!m) return;
+  e.preventDefault();
+  if (m[1] === 'tasks') openTask(Number(m[2]));
+  else openProject(Number(m[2]));
 }
 
 // Memory opens on whoever you're talking to; otherwise the last one viewed.
@@ -407,7 +441,6 @@ const notifyLabel = computed(() => ({
         :chars="chars"
         :conversation="conversation"
         @conversation="conversation = $event"
-        @projects="go('projects')"
         @memory="openMemory"
         @updated="characterUpdated"
         @deleted="characterDeleted"
@@ -430,7 +463,28 @@ const notifyLabel = computed(() => ({
       />
       <AboutScreen v-else-if="screen === 'about'" />
       <ModelsScreen v-else-if="screen === 'models'" />
-      <ProjectsScreen v-else-if="screen === 'projects'" />
+      <ProjectsScreen
+        v-else-if="screen === 'projects'"
+        :chars="chars"
+        @open="openProject($event.id)"
+      />
+      <ProjectScreen
+        v-else-if="screen === 'project' && currentProjectId"
+        :key="'project-' + currentProjectId"
+        :project-id="currentProjectId"
+        :chars="chars"
+        @open-task="openTask"
+        @back="go('projects')"
+        @pick="pick"
+      />
+      <TaskThread
+        v-else-if="screen === 'task' && currentTaskId"
+        :key="'task-' + currentTaskId"
+        :task-id="currentTaskId"
+        :chars="chars"
+        @project="openProject"
+        @pick="pick"
+      />
       <MarketplaceScreen
         v-else-if="screen === 'marketplace'"
         @installed="installed"

@@ -13,13 +13,11 @@ import AppButton from './AppButton.vue';
 import AppSelect from './AppSelect.vue';
 import AppIcon from './AppIcon.vue';
 import TodayPanel from './TodayPanel.vue';
-import TaskCard from './TaskCard.vue';
-import { applyEvent, getTask, listProjects, openTask, setAutoApprove, stopTask, type Project, type TaskState } from '../coding';
 import type { Character, Conversation, LegacyChat, Message, ModelsInfo, PortraitState, StoredMessage } from '../types';
 
 // conversation is the thread the URL asks for; the one actually open goes back up as `conversation`.
 const props = defineProps<{ character: Character; chars: Character[]; conversation?: string }>();
-const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: [id: string]; conversation: [id: string]; projects: [] }>();
+const emit = defineEmits<{ memory: [id: string]; updated: [Character]; deleted: [id: string]; conversation: [id: string] }>();
 
 const c = computed(() => props.character); // edits from the sheet arrive as a new prop
 const id = props.character.id; // the screen is keyed by id, so this never changes
@@ -38,83 +36,6 @@ const logEl = ref<HTMLElement | null>(null);
 const sheet = ref<InstanceType<typeof CharacterSheet>>();
 const panel = ref<InstanceType<typeof TodayPanel>>();
 let controller: AbortController | null = null;
-
-// A coder works on a project the composer names; its open task is pinned above the chat.
-const isCoder = !!props.character.coding;
-const projects = ref<Project[]>([]);
-const projectId = ref(Number(localStorage.getItem('project:' + id) ?? 0));
-const task = ref<TaskState | null>(null);
-const projectOptions = computed(() => projects.value.map((p) => ({ value: String(p.id), label: p.name })));
-const projectChoice = computed({
-  get: () => String(projectId.value),
-  set: (v: string) => {
-    projectId.value = Number(v);
-    try { localStorage.setItem('project:' + id, v); } catch {}
-  },
-});
-
-const project = computed(() => projects.value.find((p) => p.id === projectId.value));
-
-// Auto mode is a project setting: commands run without asking, with your own access.
-async function toggleAuto(e: Event) {
-  const box = e.target as HTMLInputElement;
-  const p = project.value;
-  if (!p) return;
-  const on = box.checked;
-  if (on) {
-    const ok = await ask({
-      title: `Auto-approve commands in ${p.name}?`,
-      body: 'The coder runs commands without asking you first, with your own access. You can undo each turn.',
-      confirm: 'Turn on',
-    });
-    if (!ok) {
-      box.checked = false;
-      return;
-    }
-  }
-  try {
-    await setAutoApprove(p.id, on);
-    p.autoApprove = on;
-  } catch (err) {
-    box.checked = !on;
-    errorToast(err);
-  }
-}
-
-async function loadProjects() {
-  projects.value = await listProjects();
-  if (!projects.value.some((p) => p.id === projectId.value)) projectChoice.value = String(projects.value[0]?.id ?? 0);
-}
-
-async function loadTask() {
-  task.value = conversationId.value ? await openTask(conversationId.value) : null;
-  followTask();
-}
-
-// working: a reply is streaming, or the task's turn runs on without this
-// chat's stream (the chat was left or reloaded mid-turn).
-const working = computed(() => busy.value || !!task.value?.running);
-
-// followTask polls a turn that runs without this chat's stream until it ends,
-// then loads the reply it wrote.
-let follow = 0;
-function followTask() {
-  clearTimeout(follow);
-  const t = task.value;
-  if (!t?.running || busy.value) return;
-  const cid = conversationId.value;
-  follow = window.setTimeout(async () => {
-    try {
-      const now = await getTask(t.id);
-      if (task.value?.id !== t.id || conversationId.value !== cid || busy.value) return;
-      task.value = now;
-      if (!now.running) await openConversationByID(cid);
-    } catch {
-      // the app restarting: try again on the next tick
-    }
-    followTask();
-  }, 2000);
-}
 
 // Daily loop state (assistant only). Trigger messages never reach the UI.
 const lastId = ref(0);
@@ -183,24 +104,12 @@ onMounted(async () => {
     ready.value = true;
     void nextTick(() => { toBottom(); inputEl.value?.focus(); });
   }
-  if (isCoder) {
-    try {
-      await Promise.all([loadProjects(), loadTask()]);
-    } catch (err) {
-      errorToast(err);
-    }
-  }
 });
 
-// Another thread has its own task (or none).
-watch(conversationId, () => {
-  if (isCoder && ready.value) void loadTask().catch(errorToast);
-});
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
   if (isAssistant) daily.viewing = false;
-  controller?.abort(); // leaving mid-reply ends the stream; a task's turn runs on
-  clearTimeout(follow);
+  controller?.abort(); // leaving mid-reply ends the stream
 });
 
 // The assistant's thread follows the global poll: a new day, a check-in.
@@ -450,16 +359,13 @@ function onEnter(e: KeyboardEvent) {
 }
 
 function stop() {
-  // A task's turn runs on the server: aborting the stream alone won't stop it.
-  const t = task.value;
-  if (t?.status === 'open' && working.value) void stopTask(t.id).catch(errorToast);
   controller?.abort();
 }
 
 // retry drops the failed turn (its bubble and the error) and sends it again.
 function retry(i: number) {
   const text = messages.value[i]?.retry;
-  if (!text || working.value) return;
+  if (!text || busy.value) return;
   const before = messages.value[i - 1];
   const dropUser = before?.role === 'user' && before.content === text;
   messages.value.splice(dropUser ? i - 1 : i, dropUser ? 2 : 1);
@@ -468,13 +374,11 @@ function retry(i: number) {
 
 async function send(again?: string) {
   const text = (again ?? input.value).trim();
-  if (!text || working.value || !canSend.value) return;
+  if (!text || busy.value || !canSend.value) return;
   if (again === undefined) {
     input.value = '';
     if (inputEl.value) inputEl.value.style.height = '';
   }
-
-  if (task.value && task.value.status !== 'open') task.value = null; // a finished task's card goes with the next message
 
   // The user may start a new chat mid-stream, so pin the list.
   const list = messages.value;
@@ -495,28 +399,16 @@ async function send(again?: string) {
       // character whose model disappeared still runs on the default model.
       body: JSON.stringify({
         content: text, model: model.value === c.value.model ? '' : model.value, // history lives on the server
-        ...(isCoder ? { projectId: projectId.value, mode: 'direct' } : {}),
       }),
     });
     if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
 
     for await (const e of readNDJSON(res)) {
-      if (task.value) task.value.activeAt = Date.now();
       if (e.type === 'text') reply.content += e.delta;
       else if (e.type === 'tool') reply.tools!.push({ name: e.name, args: e.args, id: e.id });
-      else if (e.type === 'task') {
-        // The first event of a new task loads it whole; later ones fold in.
-        if (!task.value) task.value = await openTask(conversationId.value);
-        if (task.value) applyEvent(task.value, e.data);
-      } else if (e.type === 'done') {
+      else if (e.type === 'done') {
         lastId.value = Math.max(lastId.value, e.assistantMessageId ?? 0);
-        if (e.taskId) {
-          const ended = task.value;
-          if (ended) ended.running = false; // the turn ended before its done
-          task.value = (await openTask(conversationId.value)) ?? ended; // keep a finished task's card until the next message
-        }
-      }
-      else if (e.type === 'error') throw new Error(e.message);
+      } else if (e.type === 'error') throw new Error(e.message);
     }
   } catch (err) {
     const e = err as Error;
@@ -528,7 +420,6 @@ async function send(again?: string) {
       if (!reply.content && !reply.tools && !reply.stopped) list.splice(list.indexOf(reply), 1);
       if (failed) list.push({ role: 'error', content: failed, retry: text });
       busy.value = false;
-      followTask(); // a turn this stream lost (Stop, an error) is followed to its end
     }
     if (isAssistant) void panel.value?.refresh();
   }
@@ -665,51 +556,6 @@ async function send(again?: string) {
         /> New messages
       </button>
 
-      <TaskCard
-        v-if="task"
-        :task="task"
-        :busy="working"
-        @closed="task = null"
-        @decided="(aid) => { if (task) task.approvals = task.approvals.filter((a) => a.id !== aid) }"
-        @undone="(tid) => { const t = task?.turns.find((x) => x.id === tid); if (t) t.undone = true }"
-      />
-
-      <div
-        v-if="isCoder && ready"
-        class="coder-bar"
-      >
-        <template v-if="projects.length">
-          <AppSelect
-            v-model="projectChoice"
-            :options="projectOptions"
-            aria-label="Project"
-            title="The folder a new task works in"
-          />
-          <span
-            class="tag"
-            title="Direct: the coder edits the folder itself. Isolated comes in the next update."
-          >Direct</span>
-          <label
-            v-if="project"
-            class="auto"
-            title="Run commands without asking."
-          >
-            <input
-              type="checkbox"
-              :checked="project.autoApprove"
-              @change="toggleAuto"
-            >
-            <span>Auto-approve commands</span>
-          </label>
-        </template>
-        <AppButton
-          v-else
-          @click="emit('projects')"
-        >
-          <AppIcon name="plus" /> Add a project
-        </AppButton>
-      </div>
-
       <form
         class="composer"
         @submit.prevent="send()"
@@ -725,7 +571,7 @@ async function send(again?: string) {
           @keydown.enter="onEnter"
         />
         <AppButton
-          v-if="working"
+          v-if="busy"
           type="button"
           class="icon"
           aria-label="Stop the reply"
@@ -768,11 +614,3 @@ async function send(again?: string) {
     />
   </section>
 </template>
-
-<style scoped>
-@reference "../style.css";
-
-.coder-bar { @apply flex flex-wrap items-center gap-2 mt-2 mx-[max(24px,calc((100%-720px)/2))]; }
-.coder-bar .auto { @apply flex items-center gap-1.5 text-muted text-[12.5px] cursor-pointer; }
-.coder-bar .tag { @apply px-2 py-0.5 rounded-full border border-line text-muted text-[12px]; }
-</style>

@@ -1,12 +1,9 @@
 import { reactive } from 'vue';
 import { api } from './api';
 
-// Coding tasks (coding/api.go): projects, the folder browser, a task's feed,
-// approvals, turn diffs and undo.
+// Coding tasks (coding/api.go): a task's feed, approvals, turn diffs and undo.
+// Projects and the folder browser live in projects.ts.
 
-export type Mode = 'direct' | 'isolated';
-export interface Project { id: number; name: string; path: string; defaultMode: Mode; isGit: boolean; autoApprove: boolean }
-export interface DirListing { path: string; parent: string; dirs: { name: string; git: boolean }[] }
 export interface AgentStatus { signedIn: boolean; signIn: string }
 export interface CodingStatus { opencode: AgentStatus; claude: AgentStatus }
 export interface UndoFile { path: string; byAgent: boolean }
@@ -21,20 +18,13 @@ export interface PendingApproval { id: number; toolCallId: string; title: string
 export interface TurnInfo { id: number; done: boolean; undone: boolean; changed?: number }
 export interface TaskState {
   id: number; goal: string; mode: string; projectId: number; status: string; summary: string;
+  conversationId: string; characterId: string;
   tools: ToolItem[]; approvals: PendingApproval[]; turns: TurnInfo[]; notices: string[];
   // A turn is running on the server (it outlives the chat's stream), and when
   // it last did anything (ms; 0 when unknown).
   running: boolean; activeAt: number;
 }
 
-export const listProjects = () => api<Project[]>('/api/coding/projects');
-export const addProject = (p: { path: string; name: string; defaultMode: Mode }) =>
-  api<Project>('/api/coding/projects', { method: 'POST', body: JSON.stringify(p) });
-export const setAutoApprove = (id: number, on: boolean) =>
-  api<void>(`/api/coding/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ autoApprove: on }) });
-export const removeProject = (id: number) => api<void>(`/api/coding/projects/${id}`, { method: 'DELETE' });
-export const listDirs = (path: string, hidden = false) =>
-  api<DirListing>(`/api/coding/dirs?path=${encodeURIComponent(path)}${hidden ? '&hidden=1' : ''}`);
 export const codingStatus = () => api<CodingStatus>('/api/coding/status');
 export const decide = (approvalId: number, choice: 'allow' | 'allow_task' | 'reject') =>
   api<void>(`/api/coding/approvals/${approvalId}`, { method: 'POST', body: JSON.stringify({ choice }) });
@@ -52,19 +42,14 @@ export const undoTurn = (turnId: number, paths: string[]) =>
 // What the server sends (stored events and live "task" stream events share it).
 export interface RawEvent { kind: string; toolCallId?: string; turnId?: number | null; payload: Record<string, unknown> }
 interface OpenTaskResponse {
-  task: { id: number; goal: string; mode: string; projectId: number; status: string; summary: string };
+  task: { id: number; goal: string; mode: string; projectId: number; status: string; summary: string; conversationId: string; characterId: string };
   events: RawEvent[];
   approvals: { id: number; toolCallId: string; request: Record<string, unknown> }[];
   turns: TurnInfo[];
   running: boolean; activeAt?: string;
 }
 
-export async function openTask(conversationId: string): Promise<TaskState | null> {
-  const res = await api<OpenTaskResponse | undefined>(`/api/coding/tasks/open?conversation=${encodeURIComponent(conversationId)}`);
-  return res ? taskState(res) : null;
-}
-
-// getTask is one task in any state: a reopened chat follows a running turn with it.
+// getTask is one task in any state: its thread follows a running turn with it.
 export const getTask = async (id: number) => taskState(await api<OpenTaskResponse>(`/api/coding/tasks/${id}`));
 
 function taskState(res: OpenTaskResponse): TaskState {

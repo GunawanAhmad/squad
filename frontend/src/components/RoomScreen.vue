@@ -37,6 +37,14 @@ function charFor(id?: string): Character | undefined {
   return props.chars.find((c) => c.id === id);
 }
 
+// The chat links a task's start and finish lines ("Started task #3: …") to
+// the task's own thread.
+function linked(m: Message): Message {
+  if (m.role !== 'assistant' || !m.content.includes('task #')) return m;
+  const content = m.content.replace(/\btask #(\d+)\b/gi, (all, n) => `[${all}](/tasks/${n})`);
+  return content === m.content ? m : { ...m, content };
+}
+
 function stateFor(i: number): PortraitState {
   if (!busy.value || i !== messages.value.length - 1) return 'idle';
   return messages.value[i]!.content ? 'talking' : 'thinking';
@@ -301,7 +309,7 @@ async function newSession() {
         <ChatMessage
           v-for="(m, i) in messages"
           :key="i"
-          :message="m"
+          :message="linked(m)"
           :character="charFor(m.speaker) ?? fallbackChar"
           :show-name="m.role === 'assistant' && (messages[i - 1]?.speaker !== m.speaker || messages[i - 1]?.role !== 'assistant')"
           :state="stateFor(i)"

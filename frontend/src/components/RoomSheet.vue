@@ -17,6 +17,9 @@ const emit = defineEmits<{ renamed: [Room]; deleted: [id: string]; view: [sessio
 const sheet = ref<InstanceType<typeof AppDialog>>();
 const name = ref(props.room.name);
 const members = computed(() => props.room.members.map((id) => props.chars.find((c) => c.id === id)).filter((c): c is Character => !!c));
+// A project's room is managed from the project screen: it has its own delete
+// and its own member list.
+const isProject = computed(() => props.room.kind === 'project');
 // Newest first: session numbers are 0-based in the API, 1-based for people.
 const past = computed(() => Array.from({ length: props.room.session }, (_, i) => props.room.session - 1 - i));
 
@@ -146,7 +149,10 @@ async function remove() {
       </ul>
     </section>
 
-    <section class="sheet-foot">
+    <section
+      v-if="!isProject"
+      class="sheet-foot"
+    >
       <div class="dialog-actions">
         <AppButton
           type="button"
