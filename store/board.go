@@ -54,6 +54,7 @@ type CardEvent struct {
 	FromAssignee string
 	ToAssignee   string
 	TaskID       *int64
+	RunID        *int64
 	Note         string
 	Payload      json.RawMessage
 	CreatedAt    time.Time
@@ -68,6 +69,19 @@ type CardResult struct {
 	Author    string
 	TaskID    *int64
 	CreatedAt time.Time
+}
+
+// CardRun is one non-coding worker's step: a background turn in its own
+// conversation, ended by finish_card, send_back, a user stop, or a failure.
+type CardRun struct {
+	ID             int64
+	CardID         int64
+	CharacterID    string
+	ConversationID string
+	Status         string // running | done | failed | stopped
+	Summary        string
+	CreatedAt      time.Time
+	EndedAt        *time.Time
 }
 
 var (
@@ -843,11 +857,11 @@ func addCardEvent(ctx context.Context, tx pgx.Tx, e CardEvent) (CardEvent, error
 	}
 	err := tx.QueryRow(ctx, `
 		INSERT INTO card_events (card_id, kind, actor, character_id, from_column_id, to_column_id,
-			from_assignee, to_assignee, task_id, note, payload)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			from_assignee, to_assignee, task_id, run_id, note, payload)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING id, created_at`,
 		e.CardID, e.Kind, e.Actor, e.CharacterID, e.FromColumnID, e.ToColumnID,
-		e.FromAssignee, e.ToAssignee, e.TaskID, e.Note, e.Payload).Scan(&e.ID, &e.CreatedAt)
+		e.FromAssignee, e.ToAssignee, e.TaskID, e.RunID, e.Note, e.Payload).Scan(&e.ID, &e.CreatedAt)
 	return e, err
 }
 
@@ -869,7 +883,7 @@ func (s *Store) AddCardEvent(ctx context.Context, e CardEvent) (CardEvent, error
 func (s *Store) CardEvents(ctx context.Context, cardID int64) ([]CardEvent, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, card_id, kind, actor, character_id, from_column_id, to_column_id,
-			from_assignee, to_assignee, task_id, note, payload, created_at
+			from_assignee, to_assignee, task_id, run_id, note, payload, created_at
 		FROM card_events WHERE card_id = $1 ORDER BY id`, cardID)
 	if err != nil {
 		return nil, err
@@ -879,7 +893,7 @@ func (s *Store) CardEvents(ctx context.Context, cardID int64) ([]CardEvent, erro
 	for rows.Next() {
 		var e CardEvent
 		if err := rows.Scan(&e.ID, &e.CardID, &e.Kind, &e.Actor, &e.CharacterID, &e.FromColumnID, &e.ToColumnID,
-			&e.FromAssignee, &e.ToAssignee, &e.TaskID, &e.Note, &e.Payload, &e.CreatedAt); err != nil {
+			&e.FromAssignee, &e.ToAssignee, &e.TaskID, &e.RunID, &e.Note, &e.Payload, &e.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -937,10 +951,10 @@ func (s *Store) LatestCardRunStarted(ctx context.Context, cardID int64) (CardEve
 	var e CardEvent
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, card_id, kind, actor, character_id, from_column_id, to_column_id,
-			from_assignee, to_assignee, task_id, note, payload, created_at
+			from_assignee, to_assignee, task_id, run_id, note, payload, created_at
 		FROM card_events WHERE card_id = $1 AND kind = 'run_started' ORDER BY id DESC LIMIT 1`, cardID).
 		Scan(&e.ID, &e.CardID, &e.Kind, &e.Actor, &e.CharacterID, &e.FromColumnID, &e.ToColumnID,
-			&e.FromAssignee, &e.ToAssignee, &e.TaskID, &e.Note, &e.Payload, &e.CreatedAt)
+			&e.FromAssignee, &e.ToAssignee, &e.TaskID, &e.RunID, &e.Note, &e.Payload, &e.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CardEvent{}, ErrNotFound
 	}
@@ -952,10 +966,10 @@ func (s *Store) LatestCardEventForTask(ctx context.Context, taskID int64, kind s
 	var e CardEvent
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, card_id, kind, actor, character_id, from_column_id, to_column_id,
-			from_assignee, to_assignee, task_id, note, payload, created_at
+			from_assignee, to_assignee, task_id, run_id, note, payload, created_at
 		FROM card_events WHERE task_id = $1 AND kind = $2 ORDER BY id DESC LIMIT 1`, taskID, kind).
 		Scan(&e.ID, &e.CardID, &e.Kind, &e.Actor, &e.CharacterID, &e.FromColumnID, &e.ToColumnID,
-			&e.FromAssignee, &e.ToAssignee, &e.TaskID, &e.Note, &e.Payload, &e.CreatedAt)
+			&e.FromAssignee, &e.ToAssignee, &e.TaskID, &e.RunID, &e.Note, &e.Payload, &e.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CardEvent{}, ErrNotFound
 	}
