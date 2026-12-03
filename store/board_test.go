@@ -51,7 +51,6 @@ func cardIn(t *testing.T, db *store.Store, p store.Project, column, assignee, ti
 	return card
 }
 
-
 func TestNewProjectHasTheDefaultBoard(t *testing.T) {
 	db := storetest.New(t)
 	p := boardProject(t, db, "Shop", "/tmp/x", "dev")
@@ -417,5 +416,31 @@ func TestBoardEventTimestampsMoveForward(t *testing.T) {
 	}
 	if events[0].Kind != "created" {
 		t.Fatalf("first event: %+v", events[0])
+	}
+}
+
+func TestGateAtAnEdgeIsCleared(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	p := boardProject(t, db, "Shop", "", "dev")
+	cols := boardColumns(t, db, p.ID)
+	// Move Sign off (a gate in the middle) to Done's place: the last column
+	// never starts work, so the gate flag is redundant and must go.
+	ids := []int64{cols[0].ID, cols[1].ID, cols[3].ID, cols[2].ID}
+	got, err := db.ReorderBoardColumns(ctx, p.ID, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[3].Name != "Sign off" || got[3].Gate {
+		t.Fatalf("gate at the last position: %+v", got[3])
+	}
+	// Moving it back to the middle does not restore the flag; a gate is an
+	// explicit workflow choice made again by the user.
+	got, err = db.ReorderBoardColumns(ctx, p.ID, []int64{cols[0].ID, cols[1].ID, cols[2].ID, cols[3].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[2].Gate {
+		t.Fatalf("a moved gate kept its flag: %+v", got[2])
 	}
 }

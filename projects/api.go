@@ -282,18 +282,27 @@ func (a *API) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tasks, err := a.Store.ProjectTasks(r.Context(), p.ID)
-	if err != nil {
-		httpx.ServerError(w, "project tasks", err)
-		return
-	}
-	for _, t := range tasks {
-		if t.Status != "open" {
-			continue
-		}
-		if err := a.Tasks.CloseTask(r.Context(), t.ID, "closed"); err != nil {
-			httpx.ServerError(w, "close task", err)
+	// Closing a task can free the folder and start a queued card, so drain the
+	// project a few times before the project goes away.
+	for attempt := 0; attempt < 8; attempt++ {
+		tasks, err := a.Store.ProjectTasks(r.Context(), p.ID)
+		if err != nil {
+			httpx.ServerError(w, "project tasks", err)
 			return
+		}
+		open := 0
+		for _, t := range tasks {
+			if t.Status != "open" {
+				continue
+			}
+			open++
+			if err := a.Tasks.CloseTask(r.Context(), t.ID, "closed"); err != nil {
+				httpx.ServerError(w, "close task", err)
+				return
+			}
+		}
+		if open == 0 {
+			break
 		}
 	}
 	if err := a.Store.DeleteProject(r.Context(), p.ID); err != nil {

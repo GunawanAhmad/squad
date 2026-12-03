@@ -322,6 +322,9 @@ func (s *Store) DeleteBoardColumn(ctx context.Context, id int64) error {
 	if err := setPositions(ctx, tx, ids); err != nil {
 		return err
 	}
+	if err := normalizeEdgeGates(ctx, tx, col.ProjectID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -360,10 +363,24 @@ func (s *Store) ReorderBoardColumns(ctx context.Context, projectID int64, ids []
 	if err := setPositions(ctx, tx, ids); err != nil {
 		return nil, err
 	}
+	if err := normalizeEdgeGates(ctx, tx, projectID); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return s.BoardColumns(ctx, projectID)
+}
+
+// normalizeEdgeGates keeps the first and last columns from being gates. A gate
+// moved to an edge by a reorder (or exposed by deleting an edge column) loses
+// the flag: the edge already never starts work, and needs-you must not count it.
+func normalizeEdgeGates(ctx context.Context, tx pgx.Tx, projectID int64) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE board_columns SET gate = false
+		WHERE project_id = $1 AND gate
+		  AND (position = 0 OR position = (SELECT max(position) FROM board_columns WHERE project_id = $1))`, projectID)
+	return err
 }
 
 // ClearColumnOwners drops a departed character as a column's default owner.

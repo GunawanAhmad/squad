@@ -324,6 +324,10 @@ How a coder works in the folder:
   ends the task with `finish_task`, or you close it. Snapshots are kept 30 days
   after a project's last task.
 
+An already-installed Dev keeps its old persona until you reinstall it from the
+Marketplace; the board block and `create_card` are offered either way, and the
+old `start_task` instruction now fails with "tool not available".
+
 Setup: `make acp` (installs the Claude Code ACP adapter), then sign in as you
 normally would: `claude auth login`, or `opencode auth login` and pick
 OpenCode Go. The Models screen shows whether each is ready.
