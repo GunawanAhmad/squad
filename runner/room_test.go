@@ -296,3 +296,37 @@ func TestRoomRememberCanBeAboutAnotherMember(t *testing.T) {
 		t.Fatalf("a room fact about ria: %+v", facts[0])
 	}
 }
+
+// A task's outcome is posted into the room like a reply: the speaker's copy
+// and the user's transcript store it as assistant, every other member hears it
+// as a user message from the speaker.
+func TestPostToRoomReachesEveryCurrentMember(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	r, err := db.CreateRoom(ctx, "shop", store.RoomProject, []string{"dev", "sam"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := New(Config{Store: db, Tools: tools.New(), DB: db})
+	if err := runner.PostToRoom(ctx, r, "dev", "Started task #3: fix login"); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(conversationID, wantRole, wantSpeaker string) {
+		t.Helper()
+		msgs, err := db.Messages(ctx, conversationID, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) != 1 {
+			t.Fatalf("%s has %d messages: %+v", conversationID, len(msgs), msgs)
+		}
+		m := msgs[0]
+		if m.Role != wantRole || m.Speaker != wantSpeaker || m.Content != "Started task #3: fix login" {
+			t.Fatalf("%s stored %+v (want %s from %s)", conversationID, m, wantRole, wantSpeaker)
+		}
+	}
+	check(r.ConversationID("me"), "assistant", "dev")
+	check(r.ConversationID("dev"), "assistant", "dev")
+	check(r.ConversationID("sam"), "user", "dev")
+}

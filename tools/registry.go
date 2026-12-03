@@ -36,13 +36,12 @@ type Env struct {
 	// speaking character, and the other members present. Empty means just
 	// "me" and the character.
 	FactSubjects []string
-	// TaskProject and TaskMode are what a coder's composer showed when the
-	// message was sent: the project and mode start_task uses. Zero elsewhere.
+	// TaskProject is the coder's project: start_task works there, and it is
+	// zero outside a project room. TaskAgent is a coder's provider this turn
+	// ("opencode", "claude", ...): start_task refuses a model no coding agent
+	// runs. Empty for non-coders.
 	TaskProject int64
-	TaskMode    string
-	// TaskAgent is a coder's provider this turn ("opencode", "claude", ...):
-	// start_task refuses a model no coding agent runs. Empty for non-coders.
-	TaskAgent string
+	TaskAgent   string
 }
 
 // Result is what a tool returns: text for the model and, for write tools, the

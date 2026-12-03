@@ -354,7 +354,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		Model:          model,
 	}
 	if coder {
-		turnReq.TaskProject, turnReq.TaskMode = req.ProjectID, req.Mode
+		turnReq.TaskProject = req.ProjectID
 		if p, err := s.coding.Project(r.Context(), req.ProjectID); err == nil {
 			turnReq.Project = projectBlock(p)
 		}

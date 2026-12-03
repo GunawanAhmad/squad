@@ -14,18 +14,23 @@ import (
 // chain of agents talking to each other.
 const maxRoomTurns = 4
 
-// Member is one character in a room: its id, display name and turn config.
+// Member is one character in a room: its id, display name, turn config, and
+// the rendered project block (a coder in a project with a folder; empty
+// otherwise).
 type Member struct {
 	ID        string
 	Name      string
 	Character Character
+	Project   string
 }
 
-// RoomRequest is one user message in a room.
+// RoomRequest is one user message in a room. TaskProject is the project a
+// coder's start_task works in; zero outside a project.
 type RoomRequest struct {
-	Room    store.Room
-	Members []Member
-	Input   string
+	Room        store.Room
+	Members     []Member
+	Input       string
+	TaskProject int64
 }
 
 // Mentions lists the @mentioned members other than current, in order of first
@@ -83,8 +88,15 @@ func (r *Runner) RoomTurn(ctx context.Context, req RoomRequest, emit func(Event)
 	if emit == nil {
 		emit = func(Event) {}
 	}
-	if req.Room.ID == "" || len(req.Members) < 2 {
-		return errors.New("room: a room id and at least two members are required")
+	if req.Room.ID == "" {
+		return errors.New("room: a room id is required")
+	}
+	minimum := 2 // a social room is a group
+	if req.Room.Kind == store.RoomProject {
+		minimum = 1
+	}
+	if len(req.Members) < minimum {
+		return errors.New("room: not enough members")
 	}
 	if strings.TrimSpace(req.Input) == "" {
 		return errors.New("room: empty input")
@@ -147,7 +159,7 @@ func (r *Runner) RoomTurn(ctx context.Context, req RoomRequest, emit func(Event)
 		}
 
 		emit(Event{Type: "speaker", Name: speaker})
-		res, err := r.Turn(ctx, TurnRequest{
+		turnReq := TurnRequest{
 			ConversationID: req.Room.ConversationID(speaker),
 			Character:      member.Character,
 			Input:          text,
@@ -156,7 +168,12 @@ func (r *Runner) RoomTurn(ctx context.Context, req RoomRequest, emit func(Event)
 			Listeners:      listeners,
 			Participants:   participants,
 			Kind:           "room",
-		}, emit)
+		}
+		if member.Project != "" {
+			turnReq.Project = member.Project
+			turnReq.TaskProject = req.TaskProject
+		}
+		res, err := r.Turn(ctx, turnReq, emit)
 		result := strings.TrimSpace(res.Text)
 		if err != nil {
 			// Everyone still hears the words that were said before the failure;
@@ -234,4 +251,35 @@ func (r *Runner) addRoomMessage(ctx context.Context, conversationID, role, conte
 		ConversationID: conversationID, Role: role, Content: content, Speaker: speaker,
 	})
 	return err
+}
+
+// PostToRoom writes one message into the room as speaker, the way a reply is
+// fanned out: the user's transcript and the speaker's copy store it as the
+// speaker's assistant message, and every other current member hears it as a
+// user message from speaker. It starts no turns. It takes the room lock, so
+// it must never be called while RoomTurn holds it.
+func (r *Runner) PostToRoom(ctx context.Context, room store.Room, speaker, text string) error {
+	if room.ID == "" {
+		return errors.New("room: a room id is required")
+	}
+	if strings.TrimSpace(text) == "" {
+		return errors.New("room: empty message")
+	}
+	lock := r.lockFor("room:" + room.ID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	if err := r.addRoomMessage(ctx, room.ConversationID(store.UserSpeaker), "assistant", text, speaker); err != nil {
+		return err
+	}
+	for _, id := range room.Members {
+		role := "user"
+		if id == speaker {
+			role = "assistant"
+		}
+		if err := r.addRoomMessage(ctx, room.ConversationID(id), role, text, speaker); err != nil {
+			return err
+		}
+	}
+	return nil
 }

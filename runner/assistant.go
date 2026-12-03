@@ -156,10 +156,9 @@ type TurnRequest struct {
 	// Agent, when set, is the task's own agent (a coder's own process with a
 	// lasting session); it runs the turn instead of the provider's.
 	Agent llm.Model
-	// TaskProject and TaskMode are the coder composer's project and mode,
-	// handed to tools (start_task). Zero for every other turn.
+	// TaskProject is the coder's project, handed to tools (start_task). Zero
+	// for every turn outside a project room.
 	TaskProject int64
-	TaskMode    string
 	// Project is the coder's picked project, rendered for the system prompt.
 	Project string
 }
@@ -242,7 +241,8 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 	if err != nil {
 		return Result{}, err
 	}
-	room := len(req.Listeners) > 0
+	// A project room with one member has no listeners, so the kind says it too.
+	room := len(req.Listeners) > 0 || req.Kind == "room"
 	var memory string
 	if room {
 		if r.profile != nil {
@@ -256,6 +256,12 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 	toolNames := req.Character.Tools
 	if room {
 		toolNames = slices.DeleteFunc(slices.Clone(req.Character.Tools), func(n string) bool { return r.tools != nil && r.tools.Private(n) })
+		// A task's finish belongs to the task's own thread, not the room.
+		toolNames = slices.DeleteFunc(toolNames, func(n string) bool { return n == "finish_task" })
+	}
+	// Work starts only in a project: no start_task in a 1:1 chat.
+	if req.TaskProject == 0 {
+		toolNames = slices.DeleteFunc(slices.Clone(toolNames), func(n string) bool { return n == "start_task" })
 	}
 	now := r.now()
 	set := r.settingsFor(ctx)
@@ -345,7 +351,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		FactSubjects: factSubjects(req.Character.ID, req.Participants),
 		DB:           r.db, Loc: set.Loc, Day: day, DayStartsAt: set.DayStartsAt,
 		SourceMessageID: &userMsg.ID, Embedder: r.embedder,
-		TaskProject: req.TaskProject, TaskMode: req.TaskMode,
+		TaskProject: req.TaskProject,
 	}
 	if req.Character.Coding {
 		env.TaskAgent = req.Character.Provider

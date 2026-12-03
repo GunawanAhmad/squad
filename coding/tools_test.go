@@ -14,7 +14,7 @@ import (
 func toolEnv(db *store.Store, conv string, project int64, mode string) tools.Env {
 	return tools.Env{
 		CharacterID: "dev", ConversationID: conv, DB: db,
-		Allowed: []string{"start_task", "finish_task"}, TaskProject: project, TaskMode: mode, TaskAgent: "opencode",
+		Allowed: []string{"start_task", "finish_task"}, TaskProject: project, TaskAgent: "opencode",
 	}
 }
 
@@ -64,8 +64,11 @@ func TestStartTaskNeedsProject(t *testing.T) {
 
 func TestStartTaskRefusesIsolatedForNow(t *testing.T) {
 	db := storetest.New(t)
-	p := project(t, db)
-	got := run(t, toolEnv(db, "c1", p.ID, "isolated"), "start_task", `{"goal":"x"}`)
+	p, err := db.CreateProject(context.Background(), store.Project{Name: "p", Path: t.TempDir(), DefaultMode: "isolated"}, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, toolEnv(db, "c1", p.ID, ""), "start_task", `{"goal":"x"}`)
 	if got != "Isolated mode isn't available yet; switch to Direct." {
 		t.Fatalf("text: %q", got)
 	}

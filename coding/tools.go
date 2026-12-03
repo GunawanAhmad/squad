@@ -52,13 +52,6 @@ func startTaskTool() *tools.Tool {
 			if env.TaskAgent != "opencode" && env.TaskAgent != "claude" {
 				return text(ErrNoCodingAgent.Error()), nil
 			}
-			mode := env.TaskMode
-			if mode == "" {
-				mode = "direct"
-			}
-			if mode != "direct" {
-				return text("Isolated mode isn't available yet; switch to Direct."), nil
-			}
 			p, err := env.DB.GetProject(ctx, env.TaskProject)
 			if errors.Is(err, store.ErrNotFound) {
 				return text("That project no longer exists: pick another next to the message box."), nil
@@ -66,12 +59,15 @@ func startTaskTool() *tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
+			if p.DefaultMode != "direct" {
+				return text("Isolated mode isn't available yet; switch to Direct."), nil
+			}
 			if busy, err := env.DB.OpenDirectTask(ctx, p.ID); err == nil && busy.ConversationID != env.ConversationID {
 				return text(fmt.Sprintf("Another task is already editing this folder (task #%d); wait for it to finish.", busy.ID)), nil
 			}
 			task, err := env.DB.CreateCodeTask(ctx, store.CodeTask{
 				CharacterID: env.CharacterID, ProjectID: p.ID,
-				Mode: mode, Goal: goal, Cwd: p.Path,
+				Mode: p.DefaultMode, Goal: goal, Cwd: p.Path,
 			})
 			if errors.Is(err, store.ErrBusy) {
 				return text("A task is already open in this chat."), nil

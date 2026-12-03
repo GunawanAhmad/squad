@@ -271,3 +271,128 @@ func TestRoomTurnHidesPrivateTools(t *testing.T) {
 		t.Fatalf("1:1 offered %v", got)
 	}
 }
+
+// A project room works with one member; a social room still needs two.
+func TestProjectRoomTurnWithOneMember(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	fake := llm.NewFake(llm.FakeStep{Text: "Hello there."})
+	r := roomRunner(t, db, fake, func() string { return "" })
+	members := []Member{{ID: "dev", Name: "Dev", Character: Character{
+		ID: "dev", Name: "Dev", Provider: "opencode", Model: "fake", Persona: "You are Dev.", Context: "memory",
+	}}}
+
+	project, err := db.CreateRoom(ctx, "shop", store.RoomProject, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RoomTurn(ctx, RoomRequest{Room: project, Members: members, Input: "hi"}, nil); err != nil {
+		t.Fatalf("one-member project room: %v", err)
+	}
+
+	social, err := db.CreateRoom(ctx, "office", store.RoomSocial, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RoomTurn(ctx, RoomRequest{Room: social, Members: members, Input: "hi"}, nil); err == nil {
+		t.Fatal("a one-member social room answered")
+	}
+}
+
+// A coder in a project with a folder gets the project block and the project's
+// id for start_task; a non-coder, and a coder without a project, get neither.
+func TestCoderInProjectGetsTaskProject(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	fake := llm.NewFake(
+		llm.FakeStep{Exec: []llm.FakeExec{{Call: llm.ToolCall{Name: "record", Arguments: `{}`}}}, Text: "ok"},
+		llm.FakeStep{Exec: []llm.FakeExec{{Call: llm.ToolCall{Name: "record", Arguments: `{}`}}}, Text: "ok"},
+	)
+	r := roomRunner(t, db, fake, func() string { return "" })
+	var got []int64
+	r.tools.Add(&tools.Tool{
+		Name: "record", Parameters: map[string]any{"type": "object"},
+		Run: func(_ context.Context, env tools.Env, _ string) (tools.Result, error) {
+			got = append(got, env.TaskProject)
+			return tools.Result{Text: "ok"}, nil
+		},
+	})
+	block := "<project>\nProject \"shop\" has a folder at /tmp/shop.\n</project>"
+	members := []Member{
+		{ID: "dev", Name: "Dev", Project: block, Character: Character{
+			ID: "dev", Name: "Dev", Provider: "opencode", Model: "fake", Persona: "You are Dev.",
+			Context: "memory", Coding: true, Tools: []string{"record"},
+		}},
+		{ID: "sam", Name: "Sam", Character: Character{
+			ID: "sam", Name: "Sam", Provider: "opencode", Model: "fake", Persona: "You are Sam.",
+			Context: "memory", Tools: []string{"record"},
+		}},
+	}
+	room, err := db.CreateRoom(ctx, "shop", store.RoomProject, []string{"dev", "sam"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.RoomTurn(ctx, RoomRequest{Room: room, Members: members, Input: "@Dev hi", TaskProject: 7}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RoomTurn(ctx, RoomRequest{Room: room, Members: members, Input: "@Sam hi", TaskProject: 7}, nil); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fake.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests: %d", len(reqs))
+	}
+	if !strings.Contains(reqs[0].System, block) {
+		t.Fatalf("dev's prompt lacks the project block:\n%s", reqs[0].System)
+	}
+	if strings.Contains(reqs[1].System, "<project>") {
+		t.Fatalf("sam's prompt got a project block:\n%s", reqs[1].System)
+	}
+	if len(got) != 2 || got[0] != 7 || got[1] != 0 {
+		t.Fatalf("tools saw TaskProject %v, want [7 0]", got)
+	}
+}
+
+// start_task is offered only in a project room, and finish_task only in a
+// task's own thread (never in a room turn).
+func TestStartTaskOnlyOfferedInProject(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	fake := llm.NewFake(llm.FakeStep{Text: "chat"}, llm.FakeStep{Text: "room"})
+	r := roomRunner(t, db, fake, func() string { return "" })
+	noop := func(context.Context, tools.Env, string) (tools.Result, error) { return tools.Result{Text: "ok"}, nil }
+	for _, name := range []string{"start_task", "finish_task"} {
+		r.tools.Add(&tools.Tool{Name: name, Parameters: map[string]any{"type": "object"}, Run: noop})
+	}
+	char := Character{ID: "dev", Name: "Dev", Provider: "opencode", Model: "fake",
+		Persona: "You are Dev.", Context: "memory", Coding: true, Tools: []string{"start_task", "finish_task"}}
+
+	if _, err := r.Turn(ctx, TurnRequest{ConversationID: "dm", Character: char, Input: "hi"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	room, err := db.CreateRoom(ctx, "shop", store.RoomProject, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := []Member{{ID: "dev", Name: "Dev", Project: "<project>shop</project>", Character: char}}
+	if err := r.RoomTurn(ctx, RoomRequest{Room: room, Members: members, Input: "hi", TaskProject: 7}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	names := func(i int) []string {
+		var out []string
+		for _, spec := range fake.Requests()[i].Tools {
+			out = append(out, spec.Name)
+		}
+		return out
+	}
+	dm := names(0)
+	if slices.Contains(dm, "start_task") || !slices.Contains(dm, "finish_task") {
+		t.Fatalf("1:1 offered %v (want finish_task, no start_task)", dm)
+	}
+	projectRoom := names(1)
+	if !slices.Contains(projectRoom, "start_task") || slices.Contains(projectRoom, "finish_task") {
+		t.Fatalf("project room offered %v (want start_task, no finish_task)", projectRoom)
+	}
+}
