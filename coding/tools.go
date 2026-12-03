@@ -34,12 +34,12 @@ func stringArg(raw, name string) (string, error) {
 
 func text(s string) tools.Result { return tools.Result{Text: s} }
 
-// startTaskTool opens a task in the project and mode the composer showed. The
-// app starts the agent once the chat turn ends; the tool only records it.
+// startTaskTool opens a task in the project the room belongs to. The app
+// starts the agent once the room turn ends; the tool only records it.
 func startTaskTool() *tools.Tool {
 	return &tools.Tool{
 		Name:        "start_task",
-		Description: "Start a coding task in the project the user picked, when they ask for a change to their code. goal is one line saying what to do. After this, the work happens in the task.",
+		Description: "Start a coding task in this project, when the user asks for a change to their code. goal is one line saying what to do. After this, the work happens in the task.",
 		Parameters:  oneString("goal", "one line: what the task should achieve"),
 		Run: func(ctx context.Context, env tools.Env, raw string) (tools.Result, error) {
 			goal, err := stringArg(raw, "goal")
@@ -47,22 +47,25 @@ func startTaskTool() *tools.Tool {
 				return tools.Result{}, err
 			}
 			if env.TaskProject == 0 {
-				return text("No project selected: pick one next to the message box."), nil
+				return text("Coding tasks start in a project: ask me in the project's chat."), nil
 			}
 			if env.TaskAgent != "opencode" && env.TaskAgent != "claude" {
 				return text(ErrNoCodingAgent.Error()), nil
 			}
 			p, err := env.DB.GetProject(ctx, env.TaskProject)
 			if errors.Is(err, store.ErrNotFound) {
-				return text("That project no longer exists: pick another next to the message box."), nil
+				return text("That project no longer exists; pick another next to the message box."), nil
 			}
 			if err != nil {
 				return tools.Result{}, err
 			}
-			if p.DefaultMode != "direct" {
-				return text("Isolated mode isn't available yet; switch to Direct."), nil
+			if strings.TrimSpace(p.Path) == "" {
+				return text("This project has no folder to work in."), nil
 			}
-			if busy, err := env.DB.OpenDirectTask(ctx, p.ID); err == nil && busy.ConversationID != env.ConversationID {
+			if p.DefaultMode != "direct" {
+				return text("Isolated mode isn't available yet."), nil
+			}
+			if busy, err := env.DB.OpenDirectTask(ctx, p.ID); err == nil && busy.CharacterID != env.CharacterID {
 				return text(fmt.Sprintf("Another task is already editing this folder (task #%d); wait for it to finish.", busy.ID)), nil
 			}
 			task, err := env.DB.CreateCodeTask(ctx, store.CodeTask{
@@ -70,7 +73,14 @@ func startTaskTool() *tools.Tool {
 				Mode: p.DefaultMode, Goal: goal, Cwd: p.Path,
 			})
 			if errors.Is(err, store.ErrBusy) {
-				return text("A task is already open in this chat."), nil
+				open, oerr := env.DB.OpenProjectTask(ctx, p.ID, env.CharacterID)
+				if errors.Is(oerr, store.ErrNotFound) {
+					return text("You already have an open task in this project."), nil
+				}
+				if oerr != nil {
+					return tools.Result{}, oerr
+				}
+				return text(fmt.Sprintf("You already have an open task in this project (task #%d).", open.ID)), nil
 			}
 			if err != nil {
 				return tools.Result{}, err

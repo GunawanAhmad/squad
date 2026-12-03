@@ -11,7 +11,7 @@ import (
 	"squad/tools"
 )
 
-func toolEnv(db *store.Store, conv string, project int64, mode string) tools.Env {
+func toolEnv(db *store.Store, conv string, project int64) tools.Env {
 	return tools.Env{
 		CharacterID: "dev", ConversationID: conv, DB: db,
 		Allowed: []string{"start_task", "finish_task"}, TaskProject: project, TaskAgent: "opencode",
@@ -38,10 +38,10 @@ func project(t *testing.T, db *store.Store) store.Project {
 	return p
 }
 
-func TestStartTaskCreatesOpenTask(t *testing.T) {
+func TestStartTaskInProject(t *testing.T) {
 	db := storetest.New(t)
 	p := project(t, db)
-	run(t, toolEnv(db, "c1", p.ID, "direct"), "start_task", `{"goal":"fix login"}`)
+	run(t, toolEnv(db, "c1", p.ID), "start_task", `{"goal":"fix login"}`)
 	task, err := db.OpenDirectTask(context.Background(), p.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -54,11 +54,31 @@ func TestStartTaskCreatesOpenTask(t *testing.T) {
 	}
 }
 
-func TestStartTaskNeedsProject(t *testing.T) {
+// Work starts only from a project's chat: a 1:1 turn has no project.
+func TestStartTaskRefusedOutsideProject(t *testing.T) {
 	db := storetest.New(t)
-	got := run(t, toolEnv(db, "c1", 0, "direct"), "start_task", `{"goal":"x"}`)
-	if got != "No project selected: pick one next to the message box." {
+	p := project(t, db)
+	got := run(t, toolEnv(db, "c1", 0), "start_task", `{"goal":"x"}`)
+	if got != "Coding tasks start in a project: ask me in the project's chat." {
 		t.Fatalf("text: %q", got)
+	}
+	if tasks, err := db.ProjectTasks(context.Background(), p.ID); err != nil || len(tasks) != 0 {
+		t.Fatalf("a task was created: %+v, %v", tasks, err)
+	}
+}
+
+func TestStartTaskNeedsFolder(t *testing.T) {
+	db := storetest.New(t)
+	p, err := db.CreateProject(context.Background(), store.Project{Name: "talk"}, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, toolEnv(db, "c1", p.ID), "start_task", `{"goal":"x"}`)
+	if got != "This project has no folder to work in." {
+		t.Fatalf("text: %q", got)
+	}
+	if tasks, err := db.ProjectTasks(context.Background(), p.ID); err != nil || len(tasks) != 0 {
+		t.Fatalf("a task was created: %+v, %v", tasks, err)
 	}
 }
 
@@ -68,8 +88,8 @@ func TestStartTaskRefusesIsolatedForNow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := run(t, toolEnv(db, "c1", p.ID, ""), "start_task", `{"goal":"x"}`)
-	if got != "Isolated mode isn't available yet; switch to Direct." {
+	got := run(t, toolEnv(db, "c1", p.ID), "start_task", `{"goal":"x"}`)
+	if got != "Isolated mode isn't available yet." {
 		t.Fatalf("text: %q", got)
 	}
 }
@@ -77,19 +97,37 @@ func TestStartTaskRefusesIsolatedForNow(t *testing.T) {
 func TestStartTaskBusyFolder(t *testing.T) {
 	db := storetest.New(t)
 	p := project(t, db)
-	run(t, toolEnv(db, "c1", p.ID, "direct"), "start_task", `{"goal":"one"}`)
-	got := run(t, toolEnv(db, "c2", p.ID, "direct"), "start_task", `{"goal":"two"}`)
+	run(t, toolEnv(db, "c1", p.ID), "start_task", `{"goal":"one"}`)
+	sam := toolEnv(db, "c2", p.ID)
+	sam.CharacterID = "sam"
+	got := run(t, sam, "start_task", `{"goal":"two"}`)
 	if !strings.HasPrefix(got, "Another task is already editing this folder (task #") {
 		t.Fatalf("text: %q", got)
+	}
+}
+
+func TestStartTaskOneOpenPerCoder(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	p := project(t, db)
+	run(t, toolEnv(db, "c1", p.ID), "start_task", `{"goal":"one"}`)
+	first, err := db.OpenProjectTask(ctx, p.ID, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, toolEnv(db, "c2", p.ID), "start_task", `{"goal":"two"}`)
+	want := fmt.Sprintf("You already have an open task in this project (task #%d).", first.ID)
+	if got != want {
+		t.Fatalf("text: %q, want %q", got, want)
 	}
 }
 
 func TestFinishTaskEndsOpenTask(t *testing.T) {
 	db := storetest.New(t)
 	p := project(t, db)
-	run(t, toolEnv(db, "c1", p.ID, "direct"), "start_task", `{"goal":"one"}`)
+	run(t, toolEnv(db, "c1", p.ID), "start_task", `{"goal":"one"}`)
 	task, _ := db.OpenDirectTask(context.Background(), p.ID)
-	run(t, toolEnv(db, task.ConversationID, 0, ""), "finish_task", `{"summary":"done it"}`)
+	run(t, toolEnv(db, task.ConversationID, 0), "finish_task", `{"summary":"done it"}`)
 	got, err := db.GetCodeTask(context.Background(), task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +139,7 @@ func TestFinishTaskEndsOpenTask(t *testing.T) {
 
 func TestFinishTaskWithoutTask(t *testing.T) {
 	db := storetest.New(t)
-	got := run(t, toolEnv(db, "c1", 0, ""), "finish_task", `{"summary":"x"}`)
+	got := run(t, toolEnv(db, "c1", 0), "finish_task", `{"summary":"x"}`)
 	if got != "There is no open task in this chat." {
 		t.Fatalf("text: %q", got)
 	}
@@ -110,7 +148,7 @@ func TestFinishTaskWithoutTask(t *testing.T) {
 func TestStartTaskNeedsCodingModel(t *testing.T) {
 	db := storetest.New(t)
 	p := project(t, db)
-	env := toolEnv(db, "c1", p.ID, "direct")
+	env := toolEnv(db, "c1", p.ID)
 	env.TaskAgent = "openai"
 	if got := run(t, env, "start_task", `{"goal":"x"}`); got != ErrNoCodingAgent.Error() {
 		t.Fatalf("text: %q", got)
