@@ -223,9 +223,9 @@ send a check-in twice. If no tab is open, nothing fires until one is.
 ### Projects
 
 Work happens in a **project** the app knows: a name, the characters you invite
-(one or more), and an optional folder. A project owns a **project chat**, which
-is a room with those members and the room rules above (@mention hands the turn
-on, the share gate, each member's own copy as memory).
+(one or more), an optional folder, and a **board**. A project owns a **project
+chat**, which is a room with those members and the room rules above (@mention
+hands the turn on, the share gate, each member's own copy as memory).
 
 - **Create one** on the **Projects** screen: a name, members, and optionally a
   folder through the folder browser. The folder is set at creation; one folder
@@ -234,11 +234,31 @@ on, the share gate, each member's own copy as memory).
   joins with an empty copy and hears only what is said from then on; a removed
   member keeps what it heard. A project needs at least one character. Removing
   a coder closes its open task in the project.
+- **The board is the workflow.** It starts with **To do**, **Doing**,
+  **Sign off** and **Done**. The first column is intake; the last is Done.
+  Both never start work. A gate column (Sign off by default) waits for you.
+  The board works for a folderless project too.
+- **A card is one task.** Every card has an assignee. You can add, edit, move
+  and delete cards by hand, and your edits win: a new assignee or column stops
+  a running worker, and the new one starts. Characters can file cards
+  (`create_card`) when you ask in the project chat, and a worker can file a
+  follow-up, which lands in To do. Characters cannot delete cards or change
+  columns.
+- **Start right away.** A card that reaches a work column starts its assignee.
+  A column can have a **default owner**: a card entering it is reassigned to
+  that character. A gate column stops cards until you move them on.
+- **The card is the hand-off.** Each step writes its result on the card, oldest
+  first; the next worker reads all earlier results. A worker can send a card
+  one column back with a note. The board shows each card's assignee, state
+  (working, queued, waiting with a reason, needs approval) and latest result.
 - **Coding happens only in a project.** Ask in the project chat ("@Dev add a
-  README line"): Dev calls `start_task`, the task runs in the project's folder,
-  and the chat gets "Started task #N". A 1:1 chat with a coder is conversation
-  only: `start_task` is not offered there, and asking for work there gets a
-  pointer to the project chat.
+  README line"): Dev puts a card on the board, assigned to itself in a work
+  column. The card opens a coding task in the project's folder, and the chat
+  gets "Started task #N". A 1:1 chat with a coder is conversation only: asking
+  for work there gets a pointer to the project chat.
+- **A card keeps every task it ran.** A send-back runs a new task the next time
+  the card reaches a coder. The card links to each task thread; it does not
+  replace the thread.
 - **Each task has its own thread** (`/tasks/N`, conversation `task:<id>`): the
   coder's messages, the task card with every edit and command, approvals, each
   turn's diff and undo. Talk about the task there; the project chat links
@@ -246,14 +266,31 @@ on, the share gate, each member's own copy as memory).
 - **The summary comes back.** When the task ends (`finish_task`, **Close
   task**, or deleting the project), the chat gets "Finished task #N:
   <summary>", so every member hears the outcome.
-- **One open task per coder per project**, and one direct task per folder. The
-  task is claimed when the project-chat turn ends, so two messages close
-  together cannot start it twice.
+- **One open task per coder per project**, and one direct task per folder. A
+  card that reaches a busy folder waits in a queue, in order, and starts when
+  the folder frees. The card's task is created already started, so two chat
+  turns cannot pick it up twice.
+- **"Needs you" counts** gate cards, stalled cards, and cards waiting on a
+  coding approval. The board header shows it for the project; the Projects
+  item in the navigation shows it across projects. A card that cannot be
+  worked stays in its column with the reason on it ("this project has no
+  folder", "Ria can't work cards yet") and counts until you move or reassign
+  it. Until non-coding workers arrive, a non-coder assignee always stalls.
 - **API.** `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}`,
   `POST /api/projects/{id}/members` with `{characterId}`,
   `DELETE /api/projects/{id}/members/{cid}`,
-  `GET /api/projects/{id}/tasks`, and `GET /api/projects/dirs` for the folder
-  browser. The project chat uses the room routes above.
+  `GET /api/projects/{id}/tasks`, `GET /api/projects/{id}/board`,
+  `POST /api/projects/{id}/cards`, `GET/PATCH/DELETE /api/cards/{id}`,
+  `POST /api/projects/{id}/columns`, `PATCH/DELETE /api/board/columns/{id}`,
+  `POST /api/projects/{id}/columns/order`, `GET /api/board/needs`, and
+  `GET /api/projects/dirs` for the folder browser. The project chat uses the
+  room routes above.
+
+The board is recorded in Postgres: `board_columns`, `cards` and the
+append-only `card_events`. Every move and who made it, every assignee change,
+send-backs with their note, stalls, results and every run (linked to its card
+and task) is there, so time in a column is a query later. Deleting a card
+soft-deletes it and keeps its events and tasks.
 
 How a coder works in the folder:
 
