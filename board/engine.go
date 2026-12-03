@@ -361,7 +361,9 @@ func (e *Engine) FinishCard(ctx context.Context, cardID int64, characterID, resu
 func (e *Engine) StopCard(ctx context.Context, cardID int64, actor, reason string) (store.CodeTask, bool, error) {
 	// End a card run before its context and card state go away, so its wrapper
 	// sees "stopped" and cannot stall the card the user just moved.
+	cardRun := false
 	if run, err := e.Store.OpenCardRun(ctx, cardID); err == nil {
+		cardRun = true
 		if _, err := e.Store.EndCardRun(ctx, run.ID, "stopped", "stopped: "+reason); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return store.CodeTask{}, false, err
 		}
@@ -383,10 +385,6 @@ func (e *Engine) StopCard(ctx context.Context, cardID int64, actor, reason strin
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return store.CodeTask{}, false, err
-	}
-	cardRun := false
-	if _, err := e.Store.OpenCardRun(ctx, cardID); err == nil {
-		cardRun = true
 	}
 	if _, ok, err := e.Store.CancelCardRun(ctx, cardID, actor, reason); err != nil {
 		return store.CodeTask{}, false, err
