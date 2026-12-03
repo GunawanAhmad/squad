@@ -168,6 +168,9 @@ type TurnRequest struct {
 	Board        string
 	BoardProject int64
 	CardID       int64
+	// Folder is the project folder a card run may read. Empty means no folder
+	// tools; a 1:1 or a coding task never gets them.
+	Folder string
 }
 
 // Event mirrors the NDJSON the frontend already knows.
@@ -281,6 +284,14 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 	}
 	if req.Kind == "card" {
 		toolNames = withTool(toolNames, "finish_card")
+		// A card run always has the web, even when the character's config does
+		// not list it, and can read the project folder when there is one.
+		toolNames = withTool(toolNames, "web_search")
+		toolNames = withTool(toolNames, "fetch_url")
+		if req.Folder != "" {
+			toolNames = withTool(toolNames, "list_files")
+			toolNames = withTool(toolNames, "read_file")
+		}
 	}
 	now := r.now()
 	set := r.settingsFor(ctx)
@@ -372,7 +383,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		DB:           r.db, Loc: set.Loc, Day: day, DayStartsAt: set.DayStartsAt,
 		SourceMessageID: &userMsg.ID, Embedder: r.embedder,
 		TaskProject: req.TaskProject, BoardProject: req.BoardProject, CardID: req.CardID,
-		People: req.Names,
+		People: req.Names, Folder: req.Folder,
 	}
 	if req.Character.Coding {
 		env.TaskAgent = req.Character.Provider

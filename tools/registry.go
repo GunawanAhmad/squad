@@ -42,6 +42,9 @@ type Env struct {
 	// runs. Empty for non-coders.
 	TaskProject int64
 	TaskAgent   string
+	// Folder is the project folder a card run may read. Empty means the run
+	// has no folder and the read-only folder tools are not offered.
+	Folder string
 	// BoardProject is the project whose board this turn can add cards to; zero
 	// outside a project. CardID is the card the turn is working, zero in a room.
 	// People maps a character id to its display name for name-based tool
@@ -84,6 +87,7 @@ func New() *Registry {
 		webSearchTool(), fetchURLTool(),
 		rememberTool(), forgetTool(), recallTool(),
 		createCardTool(), finishCardTool(), sendBackTool(),
+		listFilesTool(), readFileTool(),
 	} {
 		r.tools[t.Name] = t
 	}
