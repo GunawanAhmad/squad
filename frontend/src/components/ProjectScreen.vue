@@ -19,7 +19,7 @@ import type { Character, Room } from '../types';
 // A project: Board and Chat views, plus a side panel with its members, folder
 // and tasks. A card opens its detail; a task row opens its own thread.
 const props = defineProps<{ projectId: number; chars: Character[] }>();
-const emit = defineEmits<{ openTask: [id: number]; back: []; pick: [Character] }>();
+const emit = defineEmits<{ openTask: [id: number]; openRun: [id: number]; back: []; pick: [Character] }>();
 
 const project = ref<Project | null>(null);
 const tasks = ref<ProjectTask[]>([]);
@@ -399,6 +399,7 @@ async function removeProject() {
       @close="cardId = 0"
       @changed="reload"
       @open-task="emit('openTask', $event)"
+      @open-run="emit('openRun', $event)"
     />
     <BoardWorkflow
       ref="workflow"

@@ -1,26 +1,29 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import {
-  deleteCard, getCard, updateCard,
+  deleteCard, getCard, getCardRun, updateCard,
   type BoardColumn, type CardDetail, type CardEvent,
 } from '../board';
+import { api } from '../api';
 import { ask, errorToast, toast } from '../ui';
 import AppButton from './AppButton.vue';
 import AppDialog from './AppDialog.vue';
 import AppIcon from './AppIcon.vue';
 import AppSelect from './AppSelect.vue';
-import type { Character } from '../types';
+import type { Character, StoredMessage } from '../types';
 
 // One card in full: description, results in order, the event history, and the
 // link to each coding task it ran. Edits here win over a running worker.
 const props = defineProps<{ cardId: number; chars: Character[]; members: Character[]; columns: BoardColumn[] }>();
-const emit = defineEmits<{ close: []; changed: []; openTask: [id: number] }>();
+const emit = defineEmits<{ close: []; changed: []; openTask: [id: number]; openRun: [id: number] }>();
 
 const dialog = ref<InstanceType<typeof AppDialog>>();
 const card = ref<CardDetail | null>(null);
 const draft = reactive({ title: '', description: '', columnId: '', assignee: '' });
 const saving = ref(false);
 const error = ref('');
+const activity = ref('');
+let live = 0;
 
 const columnOptions = computed(() => props.columns.map((c) => ({ value: String(c.id), label: c.name })));
 const memberOptions = computed(() => props.members.map((c) => ({ value: c.id, label: c.name })));
@@ -34,6 +37,7 @@ onMounted(async () => {
     errorToast(err);
   }
 });
+onUnmounted(() => clearTimeout(live));
 
 async function load() {
   const got = await getCard(props.cardId);
@@ -44,6 +48,27 @@ async function load() {
     columnId: String(got.columnId),
     assignee: got.assignee,
   });
+  followRun();
+}
+
+// followRun shows the newest line of a running card run. It stops on its own
+// when the run ends or the dialog closes.
+function followRun() {
+  clearTimeout(live);
+  const run = card.value?.latestRun;
+  if (!run || run.status !== 'running') return;
+  live = window.setTimeout(async () => {
+    try {
+      const res = await api<{ messages: StoredMessage[] }>(`/api/conversations/${encodeURIComponent(run.conversationId)}/messages?limit=200`);
+      const newest = [...res.messages].reverse().find((m) => (m.role === 'assistant' || m.role === 'tool') && m.content);
+      if (newest) activity.value = newest.content;
+      const fresh = await getCardRun(run.id);
+      if (card.value?.id === fresh.card.id) card.value = fresh.card;
+    } catch {
+      // The next tick retries; a stopped server should not break the card.
+    }
+    followRun();
+  }, 2000);
 }
 
 function close() {
@@ -72,6 +97,7 @@ async function save() {
       assignee: card.value.assignee,
     });
     toast(`Card #${card.value.id} saved.`);
+    followRun();
     emit('changed');
   } catch (err) {
     error.value = (err as Error).message;
@@ -284,6 +310,52 @@ function when(value: string): string {
 
       <section class="panel stack">
         <h3 class="section-title">
+          Runs <span class="muted">· non-coding steps</span>
+        </h3>
+        <p
+          v-if="!card.runs.length"
+          class="muted"
+        >
+          No card runs yet. A non-coder's step opens one when the card starts.
+        </p>
+        <ul class="run-links">
+          <li
+            v-for="run in card.runs"
+            :key="run.id"
+          >
+            <span
+              class="tag"
+              :class="{ live: run.status === 'running', alert: run.status === 'failed' }"
+            >{{ run.status }}</span>
+            <strong>{{ run.characterName }}</strong>
+            <span class="muted">{{ when(run.createdAt) }}</span>
+            <AppButton
+              variant="ghost"
+              @click="emit('openRun', run.id)"
+            >
+              Open run <AppIcon name="arrowRight" />
+            </AppButton>
+          </li>
+        </ul>
+        <div
+          v-if="card.latestRun && card.latestRun.status === 'running'"
+          class="live-run"
+        >
+          <span class="tag live">Working</span>
+          <p class="live-text">
+            {{ activity || 'Reading the card…' }}
+          </p>
+        </div>
+        <p
+          v-else-if="card.latestRun && card.latestRun.status !== 'done'"
+          class="muted hint"
+        >
+          Last run {{ card.latestRun.status }}: {{ card.latestRun.summary || 'no summary' }}
+        </p>
+      </section>
+
+      <section class="panel stack">
+        <h3 class="section-title">
           Events
         </h3>
         <ol class="events">
@@ -328,6 +400,12 @@ function when(value: string): string {
 .task-link:hover { @apply bg-hover; }
 .task-link .muted { @apply truncate; }
 .task-link :deep(.icon) { @apply ml-auto; }
+.run-links { @apply flex flex-col gap-1 m-0 p-0 list-none; }
+.run-links li { @apply flex items-center gap-2; }
+.run-links li .muted { @apply text-[11px]; }
+.run-links li :deep(.btn) { @apply ml-auto; }
+.live-run { @apply flex items-start gap-2 p-2 rounded-md border border-accent/40 bg-accent/5; }
+.live-text { @apply m-0 text-[12px] whitespace-pre-wrap line-clamp-4; }
 .events { @apply flex flex-col gap-1 m-0 p-0 list-none text-[12px]; }
 .events li { @apply grid grid-cols-[7rem_1fr] gap-x-2 items-baseline; }
 .event-kind { @apply text-muted text-[11px]; }

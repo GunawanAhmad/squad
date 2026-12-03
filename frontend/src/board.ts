@@ -67,11 +67,24 @@ export interface CardEvent {
   createdAt: string;
 }
 
+export interface CardRun {
+  id: number;
+  cardId: number;
+  characterId: string;
+  characterName: string;
+  conversationId: string;
+  status: 'running' | 'done' | 'failed' | 'stopped';
+  summary: string;
+  createdAt: string;
+  endedAt: string | null;
+}
+
 export interface CardDetail extends BoardCard {
   results: CardResult[];
   events: CardEvent[];
   tasks: ProjectTask[];
-  latestRun: null;
+  runs: CardRun[];
+  latestRun: CardRun | null;
 }
 
 export interface Needs {
@@ -92,6 +105,9 @@ export const createCard = (projectId: number, card: NewCard) =>
   api<CardDetail>(`/api/projects/${projectId}/cards`, { method: 'POST', body: JSON.stringify(card) });
 
 export const getCard = (id: number) => api<CardDetail>(`/api/cards/${id}`);
+
+export const getCardRun = (id: number) =>
+  api<{ run: CardRun; card: CardDetail }>(`/api/card-runs/${id}`);
 
 export const updateCard = (id: number, patch: { title?: string; description?: string; columnId?: number; assignee?: string }) =>
   api<CardDetail>(`/api/cards/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });

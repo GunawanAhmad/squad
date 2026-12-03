@@ -10,6 +10,7 @@ import AboutScreen from './components/AboutScreen.vue';
 import AppDialog from './components/AppDialog.vue';
 import AppDialogs from './components/AppDialogs.vue';
 import CharacterPortrait from './components/CharacterPortrait.vue';
+import CardRunThread from './components/CardRunThread.vue';
 import ChatScreen from './components/ChatScreen.vue';
 import HomeScreen from './components/HomeScreen.vue';
 import AppIcon from './components/AppIcon.vue';
@@ -24,7 +25,7 @@ import RoomScreen from './components/RoomScreen.vue';
 import TaskThread from './components/TaskThread.vue';
 import type { Character, Room } from './types';
 
-type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models' | 'projects' | 'project' | 'task';
+type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models' | 'projects' | 'project' | 'task' | 'run';
 const screen = ref<Screen>('home');
 const chars = ref<Character[]>([]);
 const rooms = ref<Room[]>([]);
@@ -32,6 +33,7 @@ const current = ref<Character | null>(null);
 const currentRoom = ref<Room | null>(null);
 const currentProjectId = ref(0);
 const currentTaskId = ref(0);
+const currentRunId = ref(0);
 const memoryId = ref('');
 const needs = ref(0);
 let needsTimer = 0;
@@ -99,6 +101,7 @@ const path = computed(() => {
     case 'room': return currentRoom.value ? at('rooms', currentRoom.value.id) : '/';
     case 'project': return currentProjectId.value ? at('projects', String(currentProjectId.value)) : '/projects';
     case 'task': return currentTaskId.value ? at('tasks', String(currentTaskId.value)) : '/projects';
+    case 'run': return currentRunId.value ? at('runs', String(currentRunId.value)) : '/projects';
     case 'memory': return at('memory', memoryId.value);
     default: return at(screen.value);
   }
@@ -119,6 +122,7 @@ function route() {
   const id = Number(second);
   if (first === 'rooms' && r) openRoom(r);
   else if (first === 'tasks' && id > 0) openTask(id);
+  else if (first === 'runs' && id > 0) openRun(id);
   else if (first === 'projects' && id > 0) openProject(id);
   else if (first === 'memory') openMemory(second || undefined);
   else if (first === 'about' || first === 'models' || first === 'marketplace' || first === 'projects') go(first);
@@ -159,6 +163,11 @@ function openProject(id: number) {
 function openTask(id: number) {
   currentTaskId.value = id;
   go('task');
+}
+
+function openRun(id: number) {
+  currentRunId.value = id;
+  go('run');
 }
 
 // Markdown replies link "task #N" to /tasks/N; keep those links inside the app
@@ -493,6 +502,7 @@ const notifyLabel = computed(() => ({
         :project-id="currentProjectId"
         :chars="chars"
         @open-task="openTask"
+        @open-run="openRun"
         @back="go('projects')"
         @pick="pick"
       />
@@ -503,6 +513,13 @@ const notifyLabel = computed(() => ({
         :chars="chars"
         @project="openProject"
         @pick="pick"
+      />
+      <CardRunThread
+        v-else-if="screen === 'run' && currentRunId"
+        :key="'run-' + currentRunId"
+        :run-id="currentRunId"
+        :chars="chars"
+        @project="openProject"
       />
       <MarketplaceScreen
         v-else-if="screen === 'marketplace'"
