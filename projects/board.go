@@ -152,8 +152,60 @@ func (a *API) cardDetailJSON(ctx context.Context, card store.Card) (map[string]a
 	out["results"] = rs
 	out["events"] = es
 	out["tasks"] = ts
-	out["latestRun"] = nil // piece 3 fills card runs
+	runs, err := a.Store.CardRuns(ctx, card.ID)
+	if err != nil {
+		return nil, err
+	}
+	rj := make([]map[string]any, 0, len(runs))
+	for _, run := range runs {
+		rj = append(rj, a.runJSON(run))
+	}
+	out["runs"] = rj
+	if len(rj) > 0 {
+		out["latestRun"] = rj[len(rj)-1]
+	} else {
+		out["latestRun"] = nil
+	}
 	return out, nil
+}
+
+func (a *API) runJSON(run store.CardRun) map[string]any {
+	return map[string]any{
+		"id": run.ID, "cardId": run.CardID, "characterId": run.CharacterID,
+		"characterName": a.name(run.CharacterID), "conversationId": run.ConversationID,
+		"status": run.Status, "summary": run.Summary, "createdAt": run.CreatedAt, "endedAt": run.EndedAt,
+	}
+}
+
+func (a *API) handleGetCardRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := httpx.PathInt(w, r)
+	if !ok {
+		return
+	}
+	run, err := a.Store.GetCardRun(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "no such card run", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		httpx.ServerError(w, "card run", err)
+		return
+	}
+	card, err := a.Store.GetCard(r.Context(), run.CardID)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "no such card", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		httpx.ServerError(w, "card", err)
+		return
+	}
+	detail, err := a.cardDetailJSON(r.Context(), card)
+	if err != nil {
+		httpx.ServerError(w, "card", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"run": a.runJSON(run), "card": detail})
 }
 
 func (a *API) handleBoard(w http.ResponseWriter, r *http.Request) {

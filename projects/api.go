@@ -59,6 +59,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/cards/{id}", a.handleGetCard)
 	mux.HandleFunc("PATCH /api/cards/{id}", a.handlePatchCard)
 	mux.HandleFunc("DELETE /api/cards/{id}", a.handleDeleteCard)
+	mux.HandleFunc("GET /api/card-runs/{id}", a.handleGetCardRun)
 }
 
 func projectJSON(p store.Project, room store.Room) map[string]any {
