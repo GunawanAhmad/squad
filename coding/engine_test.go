@@ -548,6 +548,56 @@ func TestFinishTaskClosesAgent(t *testing.T) {
 	}
 }
 
+func TestCardDiffUsesTheNewestFinishedTurn(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if err := r.db.EndCodeTask(ctx, r.task.ID, "closed", ""); err != nil {
+		t.Fatal(err)
+	}
+	cols, err := r.db.BoardColumns(ctx, r.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doing int64
+	for _, c := range cols {
+		if c.Name == "Doing" {
+			doing = c.ID
+		}
+	}
+	card, err := r.db.CreateCard(ctx, store.Card{
+		ProjectID: r.project.ID, ColumnID: doing, Title: "Change the file", Assignee: "dev", CreatedBy: "me",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := r.db.CreateCodeTask(ctx, store.CodeTask{
+		CharacterID: "dev", ProjectID: r.project.ID, CardID: card.ID,
+		Mode: "direct", Goal: card.Title, Cwd: r.project.Path,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.task = task
+	r.next = func(AgentSetup) *fakeAgent {
+		return &fakeAgent{stream: func(context.Context, *fakeAgent, llm.Request) (llm.Response, error) {
+			if err := os.WriteFile(filepath.Join(r.project.Path, "hello.txt"), []byte("hello\n"), 0o644); err != nil {
+				return llm.Response{}, err
+			}
+			return llm.Response{Text: "wrote it"}, nil
+		}}
+	}
+	if _, err := r.turn(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := r.e.CardDiff(ctx, card.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diff, "hello.txt") || !strings.Contains(diff, "+hello") {
+		t.Fatalf("diff: %q", diff)
+	}
+}
+
 func TestTaskEndNotifiesOnEndOnce(t *testing.T) {
 	r := newRig(t)
 	var mu sync.Mutex

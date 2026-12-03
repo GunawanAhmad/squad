@@ -59,12 +59,13 @@ type Server struct {
 	records   *store.Store // nullable in conversation-only tests
 	memoryDir string       // memory/ (tests use a temp dir)
 	runner    *runner.Runner
-	engine    *daily.Engine    // the daily agent's check-ins; nil in tests that do not poll
-	closer    *runner.Closer   // the day close for every character; nil in tests that do not poll
-	catalog   *acp.Catalog     // detected models; nil in tests that never touch them
-	now       func() time.Time // injectable clock for tests
-	coding    Coder            // coding tasks; nil when no coder can work
-	board     *board.Engine    // the project boards; nil in tests that do not use them
+	engine    *daily.Engine                                           // the daily agent's check-ins; nil in tests that do not poll
+	closer    *runner.Closer                                          // the day close for every character; nil in tests that do not poll
+	catalog   *acp.Catalog                                            // detected models; nil in tests that never touch them
+	now       func() time.Time                                        // injectable clock for tests
+	coding    Coder                                                   // coding tasks; nil when no coder can work
+	board     *board.Engine                                           // the project boards; nil in tests that do not use them
+	cardDiff  func(ctx context.Context, cardID int64) (string, error) // latest coding diff for a reviewer
 }
 
 // Coder runs coding tasks: a task thread's messages go to its open task.
@@ -79,6 +80,11 @@ func (s *Server) SetCoding(c Coder) { s.coding = c }
 
 // SetBoard wires the project boards.
 func (s *Server) SetBoard(b *board.Engine) { s.board = b }
+
+// SetCardDiff gives a reviewer the newest coding diff of a card.
+func (s *Server) SetCardDiff(fn func(ctx context.Context, cardID int64) (string, error)) {
+	s.cardDiff = fn
+}
 
 // New serves the API for chars, backed by db. engine and closer drive the
 // poll (/api/assistant/due); either may be nil when nothing polls.
@@ -326,6 +332,11 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	// put private words where the room's members can read them.
 	if strings.HasPrefix(conv.ID, "room:") {
 		http.Error(w, "that is a room's conversation; post to the room", http.StatusBadRequest)
+		return
+	}
+	// A card run is one background turn, not a chat. Read it, don't write to it.
+	if strings.HasPrefix(conv.ID, "card_run:") {
+		http.Error(w, "This is a card run; it has no chat.", http.StatusConflict)
 		return
 	}
 	c, ok := s.roster.Get(conv.CharacterID)
@@ -652,6 +663,75 @@ func (s *Server) RunCardTask(ctx context.Context, card store.Card, task store.Co
 	if _, err := s.runTaskTurn(context.WithoutCancel(ctx), task, char, input, "trigger", func(runner.Event) {}); err != nil {
 		log.Printf("card %d: task %d: %v", card.ID, task.ID, err)
 	}
+}
+
+// RunCard runs one non-coding worker's card turn. The board starts it in its
+// own conversation, so it never takes the room lock; the result is written on
+// the card by finish_card or send_back.
+func (s *Server) RunCard(ctx context.Context, card store.Card, run store.CardRun, c character.Character, input string) error {
+	if s.runner == nil {
+		return errors.New("no turn runner")
+	}
+	available := s.available()
+	set := s.settings(ctx)
+	provider, model, err := character.ResolveModel(c, "", available, runner.DefaultModel(available, set.DefaultModel))
+	if err != nil {
+		return err
+	}
+	char := character.ToAssistant(c, provider, model)
+	project, err := s.db.GetProject(ctx, card.ProjectID)
+	if err != nil {
+		return err
+	}
+	room, err := s.db.GetRoom(ctx, project.RoomID)
+	if err != nil {
+		return err
+	}
+	names := map[string]string{"me": "the user"}
+	listeners := make([]string, 0, len(room.Members))
+	participants := make([]string, 0, len(room.Members))
+	for _, id := range room.Members {
+		name := id
+		if member, ok := s.roster.Get(id); ok {
+			name = member.Name
+		}
+		names[id] = name
+		participants = append(participants, id)
+		if id != card.Assignee {
+			listeners = append(listeners, name)
+		}
+	}
+	boardText := ""
+	if s.board != nil {
+		if text, err := s.board.Prompt(ctx, project.ID); err == nil {
+			boardText = text
+		} else {
+			log.Printf("card run %d: board prompt: %v", run.ID, err)
+		}
+	}
+	text := input
+	if strings.TrimSpace(project.Path) != "" {
+		text += fmt.Sprintf("\nThe project folder is %s. You can list and read files inside it with list_files and read_file; you cannot write, run commands or use git.\n", project.Path)
+		if s.cardDiff != nil {
+			diff, err := s.cardDiff(ctx, card.ID)
+			if err != nil {
+				log.Printf("card run %d: diff: %v", run.ID, err)
+			}
+			if diff != "" {
+				const maxDiff = 20_000
+				if len(diff) > maxDiff {
+					diff = diff[:maxDiff] + "\n… (diff cut)"
+				}
+				text += "\n<diff>\nThe latest coding task's diff:\n" + diff + "\n</diff>\n"
+			}
+		}
+	}
+	_, err = s.runner.Turn(ctx, runner.TurnRequest{
+		ConversationID: run.ConversationID, Character: char, Input: text, Kind: "card", Role: "trigger",
+		CardID: card.ID, BoardProject: project.ID, Board: boardText, Folder: project.Path,
+		Speaker: "me", Names: names, Listeners: listeners, Participants: participants,
+	}, func(runner.Event) {})
+	return err
 }
 
 // startNewTasks starts the tasks a project-chat turn opened: each one is

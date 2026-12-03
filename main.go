@@ -194,6 +194,8 @@ func main() {
 	api.SetCoding(codingEngine)
 	api.SetBoard(boardEngine)
 	boardEngine.RunTask = api.RunCardTask
+	boardEngine.RunCard = api.RunCard
+	api.SetCardDiff(codingEngine.CardDiff)
 	codingEngine.OnEnd = func(ctx context.Context, task store.CodeTask) {
 		if err := boardEngine.TaskEnded(ctx, task.ID); err != nil {
 			log.Printf("board: task %d ended: %v", task.ID, err)

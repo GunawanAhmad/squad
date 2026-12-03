@@ -605,6 +605,28 @@ func (e *Engine) turnShadow(ctx context.Context, turnID int64) (store.CodeTurn, 
 	return turn, task, shadow, err
 }
 
+// CardDiff is the newest finished coding turn of the newest task the card ran;
+// a reviewer reads it with the card. Empty when the card has no coding turn.
+func (e *Engine) CardDiff(ctx context.Context, cardID int64) (string, error) {
+	tasks, err := e.Store.CardTasks(ctx, cardID)
+	if err != nil {
+		return "", err
+	}
+	for i := len(tasks) - 1; i >= 0; i-- {
+		turns, err := e.Store.CodeTurns(ctx, tasks[i].ID)
+		if err != nil {
+			continue
+		}
+		for j := len(turns) - 1; j >= 0; j-- {
+			if turns[j].AfterCommit == "" {
+				continue
+			}
+			return e.Diff(ctx, turns[j].ID)
+		}
+	}
+	return "", nil
+}
+
 // Diff is one turn's change.
 func (e *Engine) Diff(ctx context.Context, turnID int64) (string, error) {
 	turn, _, shadow, err := e.turnShadow(ctx, turnID)
