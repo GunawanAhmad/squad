@@ -648,3 +648,24 @@ func TestAPILongConversation(t *testing.T) {
 		t.Fatalf("last request message: %+v", last)
 	}
 }
+
+// Project stubs: the project flow runs on a real store (see projectServer).
+func (m *memStore) GetProject(_ context.Context, _ int64) (store.Project, error) {
+	return store.Project{}, store.ErrNotFound
+}
+
+func (m *memStore) ProjectByRoom(_ context.Context, _ string) (store.Project, error) {
+	return store.Project{}, store.ErrNotFound
+}
+
+func (m *memStore) GetCodeTask(_ context.Context, _ int64) (store.CodeTask, error) {
+	return store.CodeTask{}, store.ErrNotFound
+}
+
+func (m *memStore) OpenProjectTask(_ context.Context, _ int64, _ string) (store.CodeTask, error) {
+	return store.CodeTask{}, store.ErrNotFound
+}
+
+func (m *memStore) ClaimNewCodeTasks(_ context.Context, _ int64) ([]store.CodeTask, error) {
+	return nil, nil
+}

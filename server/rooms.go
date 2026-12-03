@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"squad/character"
@@ -152,10 +153,15 @@ func (s *Server) handleRenameRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, roomJSON(room))
 }
 
-// handleDeleteRoom hides a room; every member keeps its copies.
+// handleDeleteRoom hides a room; every member keeps its copies. A project's
+// room is deleted with the project.
 func (s *Server) handleDeleteRoom(w http.ResponseWriter, r *http.Request) {
 	room, ok := s.room(w, r)
 	if !ok {
+		return
+	}
+	if room.Kind == store.RoomProject {
+		http.Error(w, "Delete the project instead.", http.StatusConflict)
 		return
 	}
 	if err := s.db.DeleteRoom(r.Context(), room.ID); err != nil {
@@ -180,7 +186,25 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A project room carries the project: its coders get the project block and
+	// the tasks a turn starts run there. Without a coding engine a project room
+	// behaves like a social room.
+	var project *store.Project
+	if room.Kind == store.RoomProject && s.coding != nil {
+		p, err := s.db.ProjectByRoom(r.Context(), room.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "unknown project", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			serverError(w, "get project", err)
+			return
+		}
+		project = &p
+	}
+
 	members := make([]runner.Member, 0, len(room.Members))
+	chars := make(map[string]runner.Character, len(room.Members))
 	for _, id := range room.Members {
 		c, ok := s.roster.Get(id)
 		if !ok {
@@ -194,15 +218,38 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		members = append(members, runner.Member{
-			ID: c.ID, Name: c.Name, Character: character.ToAssistant(c, provider, model),
-		})
+		char := character.ToAssistant(c, provider, model)
+		chars[c.ID] = char
+		member := runner.Member{ID: c.ID, Name: c.Name, Character: char}
+		if project != nil && c.Coding && project.Path != "" {
+			var open *store.CodeTask
+			task, err := s.db.OpenProjectTask(r.Context(), project.ID, c.ID)
+			switch {
+			case err == nil:
+				open = &task
+			case !errors.Is(err, store.ErrNotFound):
+				serverError(w, "open task", err)
+				return
+			}
+			lastActive, running := time.Time{}, false
+			if open != nil {
+				lastActive, running = s.coding.Running(open.ID)
+				if lastActive.IsZero() {
+					lastActive = open.CreatedAt
+				}
+			}
+			member.Project = projectBlock(*project, open, lastActive, running)
+		}
+		members = append(members, member)
+	}
+
+	roomReq := runner.RoomRequest{Room: room, Members: members, Input: req.Content}
+	if project != nil {
+		roomReq.TaskProject = project.ID
 	}
 
 	stream := newStream(w)
-	err := s.runner.RoomTurn(r.Context(), runner.RoomRequest{
-		Room: room, Members: members, Input: req.Content,
-	}, stream.event)
+	err := s.runner.RoomTurn(r.Context(), roomReq, stream.event)
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("room %s: %v", room.ID, err)
@@ -210,7 +257,65 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if project != nil {
+		s.startNewTasks(r.Context(), *project, chars)
+	}
 	stream.send(map[string]any{"type": "done"})
+}
+
+// handleAddRoomMember invites a character into a social room.
+func (s *Server) handleAddRoomMember(w http.ResponseWriter, r *http.Request) {
+	room, ok := s.room(w, r)
+	if !ok {
+		return
+	}
+	if room.Kind == store.RoomProject {
+		http.Error(w, "Manage a project's members from the project.", http.StatusConflict)
+		return
+	}
+	var req struct {
+		CharacterID string `json:"characterId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if _, ok := s.roster.Get(req.CharacterID); !ok {
+		http.Error(w, "unknown character", http.StatusBadRequest)
+		return
+	}
+	updated, err := s.db.AddRoomMember(r.Context(), room.ID, req.CharacterID)
+	if err != nil {
+		serverError(w, "add room member", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, roomJSON(updated))
+}
+
+// handleRemoveRoomMember takes a character out of a social room; it keeps its
+// copy of what it heard.
+func (s *Server) handleRemoveRoomMember(w http.ResponseWriter, r *http.Request) {
+	room, ok := s.room(w, r)
+	if !ok {
+		return
+	}
+	if room.Kind == store.RoomProject {
+		http.Error(w, "Manage a project's members from the project.", http.StatusConflict)
+		return
+	}
+	updated, err := s.db.RemoveRoomMember(r.Context(), room.ID, r.PathValue("cid"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		http.Error(w, "unknown member", http.StatusNotFound)
+		return
+	case errors.Is(err, store.ErrTooFewMembers):
+		http.Error(w, "A room needs at least two characters.", http.StatusConflict)
+		return
+	case err != nil:
+		serverError(w, "remove room member", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, roomJSON(updated))
 }
 
 // room resolves the {id} path value, writing the error response itself.
@@ -234,6 +339,7 @@ func (s *Server) room(w http.ResponseWriter, r *http.Request) (store.Room, bool)
 
 func roomJSON(room store.Room) map[string]any {
 	return map[string]any{
-		"id": room.ID, "name": room.Name, "members": room.Members, "session": room.Session, "createdAt": room.CreatedAt,
+		"id": room.ID, "name": room.Name, "kind": room.Kind, "members": room.Members,
+		"session": room.Session, "createdAt": room.CreatedAt,
 	}
 }

@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
 	"squad/llm"
+	"squad/store"
 )
 
 func createRoom(t *testing.T, h http.Handler, body string) *http.Response {
@@ -187,5 +189,71 @@ func TestRenameAndDeleteRoom(t *testing.T) {
 	}
 	if w := doJSON(t, h, "GET", "/api/rooms/"+room.ID+"/messages", ""); w.Code != http.StatusNotFound {
 		t.Fatalf("deleted room still readable: %d", w.Code)
+	}
+}
+
+// Social rooms gain invite and remove; a project's members are managed from
+// the project.
+func TestRoomMembersRoutes(t *testing.T) {
+	s, db, _ := projectServer(t, &fakeCoder{})
+	h := s.handler()
+
+	w := doJSON(t, h, "POST", "/api/rooms", `{"name":"office","members":["dev","ria"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var room struct {
+		ID      string   `json:"id"`
+		Kind    string   `json:"kind"`
+		Members []string `json:"members"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &room); err != nil || room.Kind != "social" {
+		t.Fatalf("room: %+v, %v", room, err)
+	}
+
+	w = doJSON(t, h, "POST", "/api/rooms/"+room.ID+"/members", `{"characterId":"sam"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sam"`) {
+		t.Fatalf("invite: %d %s", w.Code, w.Body)
+	}
+	w = doJSON(t, h, "DELETE", "/api/rooms/"+room.ID+"/members/sam", "")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"sam"`) {
+		t.Fatalf("remove: %d %s", w.Code, w.Body)
+	}
+	w = doJSON(t, h, "DELETE", "/api/rooms/"+room.ID+"/members/ria", "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "A room needs at least two characters.") {
+		t.Fatalf("under two: %d %s", w.Code, w.Body)
+	}
+	w = doJSON(t, h, "POST", "/api/rooms/"+room.ID+"/members", `{"characterId":"nobody"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown character: %d %s", w.Code, w.Body)
+	}
+
+	p, err := db.CreateProject(context.Background(), store.Project{Name: "Shop"}, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = doJSON(t, h, "POST", "/api/rooms/"+p.RoomID+"/members", `{"characterId":"sam"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Manage a project's members from the project.") {
+		t.Fatalf("project invite: %d %s", w.Code, w.Body)
+	}
+	w = doJSON(t, h, "DELETE", "/api/rooms/"+p.RoomID+"/members/dev", "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Manage a project's members from the project.") {
+		t.Fatalf("project remove: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRoomListHidesProjectRooms(t *testing.T) {
+	s, db, _ := projectServer(t, &fakeCoder{})
+	h := s.handler()
+	w := doJSON(t, h, "POST", "/api/rooms", `{"name":"office","members":["dev","ria"]}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if _, err := db.CreateProject(context.Background(), store.Project{Name: "Shop"}, []string{"dev"}); err != nil {
+		t.Fatal(err)
+	}
+	w = doJSON(t, h, "GET", "/api/rooms", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"office"`) || strings.Contains(w.Body.String(), `"name":"Shop"`) {
+		t.Fatalf("rooms: %d %s", w.Code, w.Body)
 	}
 }

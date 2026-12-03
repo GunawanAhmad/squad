@@ -34,6 +34,11 @@ type apiStore interface {
 	ListRooms(ctx context.Context, kind string) ([]store.Room, error)
 	AddRoomMember(ctx context.Context, roomID, characterID string) (store.Room, error)
 	RemoveRoomMember(ctx context.Context, roomID, characterID string) (store.Room, error)
+	GetProject(ctx context.Context, id int64) (store.Project, error)
+	ProjectByRoom(ctx context.Context, roomID string) (store.Project, error)
+	GetCodeTask(ctx context.Context, id int64) (store.CodeTask, error)
+	OpenProjectTask(ctx context.Context, projectID int64, characterID string) (store.CodeTask, error)
+	ClaimNewCodeTasks(ctx context.Context, projectID int64) ([]store.CodeTask, error)
 	NewRoomSession(ctx context.Context, id string) (store.Room, error)
 	RenameRoom(ctx context.Context, id, name string) (store.Room, error)
 	DeleteRoom(ctx context.Context, id string) error
@@ -60,11 +65,11 @@ type Server struct {
 	coding    Coder            // coding tasks; nil when no coder can work
 }
 
-// Coder runs coding tasks: a coder's chat goes to its open task.
+// Coder runs coding tasks: a task thread's messages go to its open task.
 type Coder interface {
 	OpenTask(ctx context.Context, conversationID string) (store.CodeTask, bool, error)
-	Project(ctx context.Context, id int64) (store.Project, error)
 	Turn(ctx context.Context, task store.CodeTask, c runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error)
+	Running(taskID int64) (time.Time, bool)
 }
 
 // SetCoding wires the coding engine.
@@ -131,6 +136,8 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/rooms", s.handleListRooms)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.handleRoomMessages)
 	mux.HandleFunc("POST /api/rooms/{id}/messages", s.handlePostRoomMessage)
+	mux.HandleFunc("POST /api/rooms/{id}/members", s.handleAddRoomMember)
+	mux.HandleFunc("DELETE /api/rooms/{id}/members/{cid}", s.handleRemoveRoomMember)
 	mux.HandleFunc("POST /api/rooms/{id}/sessions", s.handleNewRoomSession)
 	mux.HandleFunc("PATCH /api/rooms/{id}", s.handleRenameRoom)
 	mux.HandleFunc("DELETE /api/rooms/{id}", s.handleDeleteRoom)
@@ -283,9 +290,6 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 type postMessageRequest struct {
 	Content string `json:"content"`
 	Model   string `json:"model"`
-	// ProjectID and Mode are a coder composer's project and mode.
-	ProjectID int64  `json:"projectId"`
-	Mode      string `json:"mode"`
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
@@ -334,40 +338,33 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 
 	stream := newStream(w)
 	char := character.ToAssistant(c, provider, model)
-	coder := c.Coding && s.coding != nil
-	if coder {
-		// A coder with an open task: the message is the task's next turn.
+
+	// A task's thread is the task: an ended task takes no more messages, or its
+	// thread would turn into a 1:1 chat.
+	if strings.HasPrefix(conv.ID, "task:") {
+		if s.coding == nil {
+			http.Error(w, "This task has ended.", http.StatusConflict)
+			return
+		}
 		task, open, err := s.coding.OpenTask(r.Context(), conv.ID)
 		if err != nil {
 			serverError(w, "open task", err)
 			return
 		}
-		if open {
-			s.codingTurn(w, r, stream, task, char, req.Content, "user")
+		if !open {
+			http.Error(w, "This task has ended.", http.StatusConflict)
 			return
 		}
+		s.codingTurn(w, r, stream, task, char, req.Content, "user")
+		return
 	}
-	turnReq := runner.TurnRequest{
+
+	res, err := s.runner.Turn(r.Context(), runner.TurnRequest{
 		ConversationID: conv.ID,
 		Character:      char,
 		Input:          req.Content,
 		Model:          model,
-	}
-	if coder {
-		turnReq.TaskProject = req.ProjectID
-		if p, err := s.coding.Project(r.Context(), req.ProjectID); err == nil {
-			turnReq.Project = projectBlock(p)
-		}
-	}
-	res, err := s.runner.Turn(r.Context(), turnReq, stream.event)
-	if err == nil && coder {
-		// start_task opened a task during the chat turn: it starts now, in the
-		// same stream. The user's words are already in the history.
-		if task, open, oerr := s.coding.OpenTask(r.Context(), conv.ID); oerr == nil && open {
-			s.codingTurn(w, r, stream, task, char, fmt.Sprintf("Begin task #%d: %s", task.ID, task.Goal), "trigger")
-			return
-		}
-	}
+	}, stream.event)
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("chat %s: %v", conv.ID, err)
@@ -393,7 +390,7 @@ func (s *Server) codingTurn(w http.ResponseWriter, r *http.Request, stream *ndjs
 	}
 	done := make(chan result, 1)
 	go func() {
-		res, err := s.coding.Turn(context.WithoutCancel(r.Context()), task, c, input, role, relay.send)
+		res, err := s.runTaskTurn(context.WithoutCancel(r.Context()), task, c, input, role, relay.send)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("task %d: %v", task.ID, err)
 		}
@@ -584,14 +581,78 @@ var (
 	recordError = httpx.RecordError
 )
 
-// projectBlock tells a coder which project the composer picked. A chat turn
-// can't see the folder, so it points the coder at start_task for any look.
-func projectBlock(p store.Project) string {
+// projectBlock is a coder's view of its project: where the work happens, and
+// its own open task there.
+func projectBlock(p store.Project, open *store.CodeTask, lastActive time.Time, running bool) string {
 	kind := "a folder"
 	if p.IsGit {
 		kind = "a git repo"
 	}
-	return fmt.Sprintf("\n\n<project>\nThe user picked the project %q (%s at %s) for this chat. "+
-		"You can't see its files from chat. To read, explain or change its code, call start_task with a one-line goal; "+
-		"the task works inside that folder.\n</project>\n", p.Name, kind, p.Path)
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n\n<project>\nYou are in the project %q (%s at %s). You can't see its files from chat. "+
+		"To read, explain or change its code, call start_task with a one-line goal; the task works inside that folder.\n",
+		p.Name, kind, p.Path)
+	if open != nil {
+		fmt.Fprintf(&b, "Your open task #%d: %s\n", open.ID, open.Goal)
+		if running {
+			b.WriteString("You are working on it now.\n")
+		} else {
+			fmt.Fprintf(&b, "Last active %s.\n", lastActive.Format("15:04"))
+		}
+	}
+	b.WriteString("</project>\n")
+	return b.String()
+}
+
+// runTaskTurn runs one turn of a task and tells the project chat when the
+// turn ended it (finish_task): the summary is posted as the coder's message.
+func (s *Server) runTaskTurn(ctx context.Context, task store.CodeTask, c runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error) {
+	res, err := s.coding.Turn(ctx, task, c, input, role, emit)
+
+	after := context.WithoutCancel(ctx)
+	now, gerr := s.db.GetCodeTask(after, task.ID)
+	if gerr == nil && task.Status == "open" && now.Status == "done" {
+		if p, perr := s.db.GetProject(after, task.ProjectID); perr == nil {
+			if room, rerr := s.db.GetRoom(after, p.RoomID); rerr == nil {
+				if perr := s.runner.PostToRoom(after, room, task.CharacterID, fmt.Sprintf("Finished task #%d: %s", task.ID, now.Summary)); perr != nil {
+					log.Printf("task %d: posting the summary: %v", task.ID, perr)
+				}
+			}
+		}
+	}
+	return res, err
+}
+
+// startNewTasks starts the tasks a project-chat turn opened: each one is
+// claimed atomically, announced in the project chat, and runs in its own
+// thread. The turn does not block the chat.
+func (s *Server) startNewTasks(ctx context.Context, p store.Project, chars map[string]runner.Character) {
+	if s.coding == nil {
+		return
+	}
+	tasks, err := s.db.ClaimNewCodeTasks(ctx, p.ID)
+	if err != nil {
+		log.Printf("project %d: claiming new tasks: %v", p.ID, err)
+		return
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	room, err := s.db.GetRoom(ctx, p.RoomID)
+	if err != nil {
+		log.Printf("project %d: its room: %v", p.ID, err)
+		return
+	}
+	for _, task := range tasks {
+		c, ok := chars[task.CharacterID]
+		if !ok {
+			log.Printf("task %d: coder %q is not in the room", task.ID, task.CharacterID)
+			continue
+		}
+		if err := s.runner.PostToRoom(ctx, room, task.CharacterID, fmt.Sprintf("Started task #%d: %s", task.ID, task.Goal)); err != nil {
+			log.Printf("task %d: posting the start: %v", task.ID, err)
+			continue
+		}
+		go s.runTaskTurn(context.WithoutCancel(ctx), task, c, fmt.Sprintf("Begin task #%d: %s", task.ID, task.Goal), "trigger", func(runner.Event) {})
+	}
 }
