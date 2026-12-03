@@ -7,12 +7,13 @@ import AppDialog from './AppDialog.vue';
 import CharacterPortrait from './CharacterPortrait.vue';
 import AppButton from './AppButton.vue';
 import AppIcon from './AppIcon.vue';
+import AppSelect from './AppSelect.vue';
 import type { Character, Room } from '../types';
 
 // A room's settings: its name, who is in it and how discreet each one is, its
 // past sessions, and delete.
 const props = defineProps<{ room: Room; chars: Character[]; viewing: number | null }>();
-const emit = defineEmits<{ renamed: [Room]; deleted: [id: string]; view: [session: number | null]; pick: [Character] }>();
+const emit = defineEmits<{ renamed: [Room]; updated: [Room]; deleted: [id: string]; view: [session: number | null]; pick: [Character] }>();
 
 const sheet = ref<InstanceType<typeof AppDialog>>();
 const name = ref(props.room.name);
@@ -20,6 +21,10 @@ const members = computed(() => props.room.members.map((id) => props.chars.find((
 // A project's room is managed from the project screen: it has its own delete
 // and its own member list.
 const isProject = computed(() => props.room.kind === 'project');
+// Characters who could be invited: not in the room yet.
+const outsiders = computed(() => props.chars.filter((c) => !props.room.members.includes(c.id)));
+const inviteId = ref('');
+const inviteBusy = ref(false);
 // Newest first: session numbers are 0-based in the API, 1-based for people.
 const past = computed(() => Array.from({ length: props.room.session }, (_, i) => props.room.session - 1 - i));
 
@@ -39,6 +44,41 @@ async function rename() {
 function view(session: number | null) {
   sheet.value?.close();
   emit('view', session);
+}
+
+// A newcomer joins with an empty copy; it hears only what is said from now on.
+async function invite() {
+  const id = inviteId.value;
+  if (!id || inviteBusy.value) return;
+  inviteBusy.value = true;
+  try {
+    emit('updated', await api<Room>(`/api/rooms/${props.room.id}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ characterId: id }),
+    }));
+    inviteId.value = '';
+    toast('Invited. They join with an empty copy of the chat.');
+  } catch (err) {
+    errorToast(err);
+  } finally {
+    inviteBusy.value = false;
+  }
+}
+
+// A removed member keeps what it heard; the server refuses to go under two.
+async function removeMember(m: Character) {
+  const ok = await ask({
+    title: `Remove ${m.name} from ${props.room.name}?`,
+    body: `${m.name} keeps what it heard, and misses what is said from now on.`,
+    confirm: 'Remove',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    emit('updated', await api<Room>(`/api/rooms/${props.room.id}/members/${m.id}`, { method: 'DELETE' }));
+  } catch (err) {
+    errorToast(err); // "A room needs at least two characters."
+  }
 }
 
 async function remove() {
@@ -96,6 +136,7 @@ async function remove() {
           v-for="m in members"
           :key="m.id"
           :style="{ '--accent': m.ui.accentColor }"
+          class="member-row"
         >
           <button
             type="button"
@@ -112,8 +153,34 @@ async function remove() {
               <span class="muted">Discretion {{ m.discretion }}/10 · {{ discretionBand(m.discretion) }}</span>
             </span>
           </button>
+          <AppButton
+            v-if="!isProject"
+            variant="ghost"
+            :disabled="members.length <= 2"
+            :title="members.length <= 2 ? 'A room needs at least two characters.' : `Remove ${m.name}`"
+            :aria-label="`Remove ${m.name}`"
+            @click="removeMember(m)"
+          >
+            Remove
+          </AppButton>
         </li>
       </ul>
+      <div
+        v-if="!isProject && outsiders.length"
+        class="invite"
+      >
+        <AppSelect
+          v-model="inviteId"
+          :options="outsiders.map((c) => ({ value: c.id, label: c.name }))"
+          aria-label="Invite a character"
+        />
+        <AppButton
+          :disabled="!inviteId || inviteBusy"
+          @click="invite"
+        >
+          Invite
+        </AppButton>
+      </div>
     </section>
 
     <section class="stack">
@@ -165,3 +232,11 @@ async function remove() {
     </section>
   </AppDialog>
 </template>
+
+<style scoped>
+@reference "../style.css";
+
+.member-row { @apply flex items-center gap-1; }
+.member-row .member-item { @apply flex-1 min-w-0; }
+.invite { @apply flex items-center gap-2 pt-1; }
+</style>

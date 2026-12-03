@@ -408,6 +408,7 @@ async function newSession() {
       :chars="chars"
       :viewing="viewing"
       @renamed="emit('updated', $event)"
+      @updated="emit('updated', $event)"
       @deleted="emit('deleted', $event)"
       @view="view"
       @pick="emit('pick', $event)"

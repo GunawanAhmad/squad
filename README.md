@@ -159,7 +159,10 @@ A room is a group conversation: you and at least two characters. Everyone in it
 hears your messages and the other characters' final replies, never their tool
 calls or web reads. Each member keeps its own copy of the room in the store, so
 per-character search, forget and "what does this character know" keep working
-unchanged; your copy (`me`) is the transcript the UI shows.
+unchanged; your copy (`me`) is the transcript the UI shows. A project's chat is
+a room too (`"kind": "project"`): it belongs to the project, needs only one
+character, and is managed from the project screen. The Rooms list shows social
+rooms only.
 
 - **Who answers.** Every member you @mention, by id or name, case-insensitive,
   in the order you mention them. With no mention, the last character who spoke
@@ -179,17 +182,25 @@ unchanged; your copy (`me`) is the transcript the UI shows.
   `query_activities`, `list_tasks`, `list_reminders`): both would bypass the
   gate. `remember` and `forget` still work; `remember` can file a fact about
   you or about another member (`about`), limited to the people present.
+- **Membership.** Invite a character and remove one at any time. A newcomer
+  joins with an empty copy and hears only what is said from then on, like a new
+  hire; a removed member keeps what it heard. A social room needs at least two
+  characters, so the last two cannot be removed.
 - **Sessions.** **New session** starts an empty transcript and empty copies
   for every member. Old sessions stay stored, so the characters still remember
   them, as with an old 1:1 chat, and the room's profile lists them to reread.
-  Deleting a room hides it; every member keeps its copies.
+  Deleting a room hides it; every member keeps its copies. A project's room is
+  deleted with the project.
 - **API.** `POST /api/rooms` with `{name, members}`, `GET /api/rooms`,
   `GET /api/rooms/{id}/messages` (the current session's transcript, each row
   with a `speaker`), `POST /api/rooms/{id}/messages` with `{content}`, which
   streams NDJSON `speaker`/`text`/`tool`/`error` events and then `done`,
-  `POST /api/rooms/{id}/sessions` to start a new session,
-  `GET /api/rooms/{id}/messages?session=N` for an older one, `PATCH
-  /api/rooms/{id}` with `{name}` and `DELETE /api/rooms/{id}`.
+  `POST /api/rooms/{id}/members` with `{characterId}`,
+  `DELETE /api/rooms/{id}/members/{cid}`, `POST /api/rooms/{id}/sessions` to
+  start a new session, `GET /api/rooms/{id}/messages?session=N` for an older
+  one, `PATCH /api/rooms/{id}` with `{name}` and `DELETE /api/rooms/{id}`. The
+  member routes are for social rooms; a project's members are managed under
+  `/api/projects`.
 
 ### The Assistant's day
 
@@ -209,21 +220,50 @@ server decides what is due (a check-in, a reminder, a day to close)
 and records that decision, so a missed poll, a restart, or two open tabs can't
 send a check-in twice. If no tab is open, nothing fires until one is.
 
-### Coding characters
+### Projects
 
-A coder (the marketplace's **Dev**, `"coding": true`, shipped agents only)
-works in a folder you registered on the **Projects** screen. Talk the change
-through in its chat; when you want it made, Dev calls `start_task` and the
-task runs in the same chat, with a card above the messages showing every edit
-and command.
+Work happens in a **project** the app knows: a name, the characters you invite
+(one or more), and an optional folder. A project owns a **project chat**, which
+is a room with those members and the room rules above (@mention hands the turn
+on, the share gate, each member's own copy as memory).
 
-- **Direct mode** (the only mode for now): Dev edits the folder itself. Before
-  and after each turn the app snapshots the folder into a hidden repo of its
-  own (`agent-home/shadow/<project>.git`, never your own `.git`), so each turn
-  has a diff and an **Undo this turn**. Undo shows the files first, never
-  overwrites a file you changed after the agent, and goes newest turn first.
-  A folder doesn't need to be a git repo. Isolated mode (a worktree on its own
-  branch) comes next.
+- **Create one** on the **Projects** screen: a name, members, and optionally a
+  folder through the folder browser. The folder is set at creation; one folder
+  belongs to one live project. A project with no folder is a place to talk.
+- **Invite and remove at any time** from the project's side panel. A newcomer
+  joins with an empty copy and hears only what is said from then on; a removed
+  member keeps what it heard. A project needs at least one character. Removing
+  a coder closes its open task in the project.
+- **Coding happens only in a project.** Ask in the project chat ("@Dev add a
+  README line"): Dev calls `start_task`, the task runs in the project's folder,
+  and the chat gets "Started task #N". A 1:1 chat with a coder is conversation
+  only: `start_task` is not offered there, and asking for work there gets a
+  pointer to the project chat.
+- **Each task has its own thread** (`/tasks/N`, conversation `task:<id>`): the
+  coder's messages, the task card with every edit and command, approvals, each
+  turn's diff and undo. Talk about the task there; the project chat links
+  "task #N" to it.
+- **The summary comes back.** When the task ends (`finish_task`, **Close
+  task**, or deleting the project), the chat gets "Finished task #N:
+  <summary>", so every member hears the outcome.
+- **One open task per coder per project**, and one direct task per folder. The
+  task is claimed when the project-chat turn ends, so two messages close
+  together cannot start it twice.
+- **API.** `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}`,
+  `POST /api/projects/{id}/members` with `{characterId}`,
+  `DELETE /api/projects/{id}/members/{cid}`,
+  `GET /api/projects/{id}/tasks`, and `GET /api/projects/dirs` for the folder
+  browser. The project chat uses the room routes above.
+
+How a coder works in the folder:
+
+- **Direct mode** (the only mode for now): Dev edits the project's folder
+  itself. Before and after each turn the app snapshots the folder into a hidden
+  repo of its own (`agent-home/shadow/<project>.git`, never your own `.git`),
+  so each turn has a diff and an **Undo this turn**. Undo shows the files
+  first, never overwrites a file you changed after the agent, and goes newest
+  turn first. A folder doesn't need to be a git repo. Isolated mode (a worktree
+  on its own branch) comes next.
 - **The agent:** Dev's model picks it. An OpenCode model runs tasks on
   `opencode acp`, a Claude model on Claude Code (`claude-agent-acp`, with its
   own coding prompt, edits accepted, and no web tools or subagents).
@@ -239,9 +279,9 @@ and command.
   allow it. The app never answers "always", so no rule outlives the
   task (Claude Code also runs read-only commands such as `ls`, and simple
   file commands such as `touch`, without asking). Stop cancels the turn and
-  any waiting request. **Auto-approve
-  commands** (next to the project picker) turns this off for a project: its
-  tasks run commands without asking, and each turn can still be undone.
+  any waiting request. **Auto-approve commands** (on the project screen) turns
+  this off for a project: its tasks run commands without asking, and each turn
+  can still be undone.
 - **Lifecycle:** the agent stops after 15 minutes idle and resumes its session
   on your next message (or starts a fresh one seeded with what happened). Dev
   ends the task with `finish_task`, or you close it. Snapshots are kept 30 days
@@ -367,7 +407,8 @@ Don't rename an `id` later: its chats and facts stay under the old one.
 |---|---|
 | `main.go` | Composition root: reads env and the shipped agents, wires the packages below, serves the UI. |
 | `agents/` | The shipped agent files (data only): `builtin/` always on, `marketplace/` installable. |
-| `coding/` | What a coder gets: projects, tasks and their engine (turns, approvals, resume, idle stop), the agent start, shadow snapshots with diff and undo, `start_task`/`finish_task`, and the `/api/coding/` routes. |
+| `coding/` | What a coder gets: a task's engine (turns, approvals, resume, idle stop), the agent start, shadow snapshots with diff and undo, `start_task`/`finish_task`, and the `/api/coding/` task routes. |
+| `projects/` | Projects: the project and its room, members and tasks, the folder browser, and the `/api/projects/` routes. |
 | `daily/` | The daily routine a `"daily": true` agent gets, all in one place: its tools (tasks, activities, reminders, overview, summary, skip, undo), the `<today>` records in its prompt, check-ins and reminder firing, the rolling summary of today's thread, and the Today panel's API. |
 | `server/` | HTTP API handlers (characters, marketplace, conversations, rooms, settings, the poll, memory screen). |
 | `character/` | The `Character` config, validation, the live roster (with marketplace install/uninstall), and each character's memory prompt. |
