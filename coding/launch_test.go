@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	sdk "github.com/coder/acp-go-sdk"
+
 	"squad/llm/acp"
 	"squad/runner"
 	"squad/store"
@@ -44,18 +46,25 @@ func TestOpenCodeTaskConfig(t *testing.T) {
 	}
 	defer tools.Close()
 	l.Tools = tools
+	permit := func(context.Context, sdk.RequestPermissionRequest) sdk.RequestPermissionResponse {
+		return sdk.RequestPermissionResponse{}
+	}
+	onUpdate := func(sdk.SessionNotification) {}
 	folder := filepath.Join(home, "code", "p")
 	cfg, err := l.taskConfig(AgentSetup{
 		Task:      store.CodeTask{ID: 7, Cwd: folder},
 		Project:   store.CodeProject{ID: 3, Path: folder, IsGit: true},
 		Character: runner.Character{ID: "dev", Name: "Dev", Provider: "opencode"},
-		SessionID: "ses_1", Seed: "seed",
+		SessionID: "ses_1", Seed: "seed", Permit: permit, OnUpdate: onUpdate,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Agent != "opencode" || cfg.Home != home || cfg.Cwd != folder || cfg.SessionID != "ses_1" || cfg.Seed != "seed" {
 		t.Fatalf("config: %+v", cfg)
+	}
+	if cfg.Tools != tools || cfg.Permit == nil || cfg.OnUpdate == nil {
+		t.Fatalf("config lost the tool server or its callbacks: %+v", cfg)
 	}
 	if want := []string{"/opt/opencode", "acp", "--pure"}; !slices.Equal(cfg.Command, want) {
 		t.Fatalf("command = %q, want %q", cfg.Command, want)
@@ -136,6 +145,34 @@ func TestUnknownProviderRefused(t *testing.T) {
 	})
 	if !errors.Is(err, ErrNoCodingAgent) {
 		t.Fatalf("NewAgent: %v, want ErrNoCodingAgent", err)
+	}
+}
+
+func TestOpenCodeSignedInByAuthList(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		out      string
+		signedIn bool
+	}{
+		{"signed-in", "OpenCode Go", true},
+		{"signed-out", "OpenAI", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "opencode")
+			script := "#!/bin/sh\necho '" + tt.out + "'\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			home := t.TempDir()
+			l := Launcher{UserHome: home, UserEnv: []string{"HOME=" + home, "PATH=/usr/bin"}, OpenCode: bin}
+			info := l.Status(context.Background())
+			if info.OpenCode.SignedIn != tt.signedIn {
+				t.Fatalf("signed in = %v, want %v", info.OpenCode.SignedIn, tt.signedIn)
+			}
+			if info.OpenCode.SignIn != "opencode auth login (pick OpenCode Go)" {
+				t.Fatalf("sign-in hint = %q", info.OpenCode.SignIn)
+			}
+		})
 	}
 }
 

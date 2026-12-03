@@ -26,7 +26,7 @@ type Character struct {
 	// in agents/ may set it, and at most one is in the roster at a time.
 	Daily bool `json:"daily,omitempty"`
 	// Coding marks a coder: it gets start_task and finish_task and works in a
-	// project folder inside a sandbox. Only agents shipped in agents/ set it.
+	// project folder. Only agents shipped in agents/ set it.
 	Coding bool `json:"coding,omitempty"`
 	// Context is this character's own memory stack: "memory" (default) means
 	// profile.md plus its own core facts and pre-retrieval; "none" means none.

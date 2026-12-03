@@ -343,7 +343,14 @@ func TestTaskWritesNothingIntoHome(t *testing.T) {
 			a.configOptions = modelOptions("a")
 			home := t.TempDir()
 			m := newTask(t, a, TaskConfig{Home: home})
-			if err := m.Open(context.Background(), echoSpec()); err != nil {
+			ctx := context.Background()
+			if err := m.Open(ctx, echoSpec()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Stream(ctx, taskReq("go"), nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Close(); err != nil {
 				t.Fatal(err)
 			}
 			entries, err := os.ReadDir(home)

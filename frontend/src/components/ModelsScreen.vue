@@ -13,7 +13,7 @@ import { codingStatus, type CodingStatus } from '../coding';
 const info = ref<ModelsInfo | null>(null);
 const settings = ref<AssistantSettings | null>(null);
 const busy = ref(false);
-// Coders run OpenCode in their own home, signed in on its own (a capped key).
+// Whether each coding agent can run with your own login.
 const coding = ref<CodingStatus | null>(null);
 const codingAgents = computed(() => coding.value
   ? [{ name: 'OpenCode', status: coding.value.opencode }, { name: 'Claude', status: coding.value.claude }]
@@ -214,7 +214,7 @@ async function copy(text: string) {
                 </span>
               </div>
               <p class="hint">
-                Coders on a {{ ag.name }} model sign in separately, so you can give them their own key with a spending cap.
+                Coders use your own {{ ag.name }} login.
               </p>
               <div
                 v-if="!ag.status.signedIn"

@@ -226,7 +226,7 @@ and command.
   branch) comes next.
 - **The agent:** Dev's model picks it. An OpenCode model runs tasks on
   `opencode acp`, a Claude model on Claude Code (`claude-agent-acp`, with its
-  own coding prompt, edits accepted, and no web tools, subagents or hooks).
+  own coding prompt, edits accepted, and no web tools or subagents).
   Switching the model while a task is open starts the other agent fresh, with
   a summary of the task so far.
 - **No sandbox:** each open task gets its own agent process, run like your own
@@ -255,8 +255,8 @@ OpenCode Go. The Models screen shows whether each is ready.
 Requirements: Go, Node 22 or later (for the Claude adapter), Docker with
 Compose, and at least one agent. Install whichever you have an account for:
 Claude Code (the pinned adapter) or OpenCode (`opencode` 1.19.4 or later on
-your `PATH`). The app holds no provider key; each agent keeps its own sign-in
-under `agent-home/`.
+your `PATH`). The app holds no provider key; each chat agent keeps its own
+sign-in under `agent-home/`, and coders use your own login.
 
 ```sh
 cp .env.example .env
@@ -272,8 +272,9 @@ make dev   # compose services + hot reload on 127.0.0.1:8080
 ```
 
 `make acp` pins the adapter's version and installs it under `agent-home/`
-(gitignored); nothing downloads it at runtime. The sign-ins write only inside
-`agent-home/`, never into your own `~/.claude` or `~/.config/opencode`. Then
+(gitignored); nothing downloads it at runtime. The chat agents' sign-ins write
+only inside `agent-home/`; coders use your own login and setup, like your
+terminal. Then
 open the app, open **Models**, press Refresh, and pick a default model.
 
 A missing or signed-out agent stops only its own characters: Socrates keeps

@@ -56,7 +56,7 @@ var ErrTurnRunning = errors.New("coding: wait for the turn to finish")
 const shadowKeep = 30 * 24 * time.Hour
 
 // Engine runs coding tasks: one live agent per open task, a snapshot around
-// every turn, and the approvals the policy leaves to the user.
+// every turn, and the approvals the agent's permission rules leave to the user.
 type Engine struct {
 	Store     *store.Store
 	Runner    *runner.Runner

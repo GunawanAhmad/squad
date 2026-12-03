@@ -153,8 +153,8 @@ type TurnRequest struct {
 	// Participants are the character ids present (including the speaker), so a
 	// remembered fact can be about any of them. Empty in 1:1 chats.
 	Participants []string
-	// Agent, when set, is the task's own agent (a coder's sandboxed process
-	// with a lasting session); it runs the turn instead of the provider's.
+	// Agent, when set, is the task's own agent (a coder's own process with a
+	// lasting session); it runs the turn instead of the provider's.
 	Agent llm.Model
 	// TaskProject and TaskMode are the coder composer's project and mode,
 	// handed to tools (start_task). Zero for every other turn.
