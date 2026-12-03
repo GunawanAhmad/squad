@@ -55,7 +55,7 @@ const projectChoice = computed({
 
 const project = computed(() => projects.value.find((p) => p.id === projectId.value));
 
-// Auto mode is a project setting: commands run without asking, inside the sandbox.
+// Auto mode is a project setting: commands run without asking, with your own access.
 async function toggleAuto(e: Event) {
   const box = e.target as HTMLInputElement;
   const p = project.value;
@@ -64,7 +64,7 @@ async function toggleAuto(e: Event) {
   if (on) {
     const ok = await ask({
       title: `Auto-approve commands in ${p.name}?`,
-      body: 'The coder runs commands without asking you first. The sandbox still keeps it to this folder and the allowed sites, and you can undo each turn.',
+      body: 'The coder runs commands without asking you first, with your own access. You can undo each turn.',
       confirm: 'Turn on',
     });
     if (!ok) {
@@ -692,7 +692,7 @@ async function send(again?: string) {
           <label
             v-if="project"
             class="auto"
-            title="Run commands without asking. The sandbox still applies."
+            title="Run commands without asking."
           >
             <input
               type="checkbox"

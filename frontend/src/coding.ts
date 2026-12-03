@@ -8,7 +8,7 @@ export type Mode = 'direct' | 'isolated';
 export interface Project { id: number; name: string; path: string; defaultMode: Mode; isGit: boolean; autoApprove: boolean }
 export interface DirListing { path: string; parent: string; dirs: { name: string; git: boolean }[] }
 export interface AgentStatus { signedIn: boolean; signIn: string }
-export interface CodingStatus { srt: boolean; opencode: AgentStatus; claude: AgentStatus }
+export interface CodingStatus { opencode: AgentStatus; claude: AgentStatus }
 export interface UndoFile { path: string; byAgent: boolean }
 
 // One tool call on the task card: the agent's tool_call, updated in place.
@@ -33,7 +33,6 @@ export const addProject = (p: { path: string; name: string; defaultMode: Mode })
 export const setAutoApprove = (id: number, on: boolean) =>
   api<void>(`/api/coding/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ autoApprove: on }) });
 export const removeProject = (id: number) => api<void>(`/api/coding/projects/${id}`, { method: 'DELETE' });
-export const projectReadList = (id: number) => api<{ read: string[] }>(`/api/coding/projects/${id}/policy`);
 export const listDirs = (path: string, hidden = false) =>
   api<DirListing>(`/api/coding/dirs?path=${encodeURIComponent(path)}${hidden ? '&hidden=1' : ''}`);
 export const codingStatus = () => api<CodingStatus>('/api/coding/status');

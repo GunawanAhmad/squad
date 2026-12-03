@@ -41,10 +41,10 @@ eval:
 search:
 	docker compose up -d --wait
 
-# The Claude Code ACP adapter and srt (the coding sandbox; needs bubblewrap and
-# socat), pinned; agent-home is gitignored. `chat:` needs it.
+# The Claude Code ACP adapter, pinned; agent-home is gitignored. `chat:` needs
+# it.
 acp:
-	npm install --prefix agent-home/npm @agentclientprotocol/claude-agent-acp@0.113.0 @anthropic-ai/sandbox-runtime@0.0.83
+	npm install --prefix agent-home/npm @agentclientprotocol/claude-agent-acp@0.113.0
 
 down:
 	docker compose down

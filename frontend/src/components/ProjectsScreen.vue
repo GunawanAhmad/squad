@@ -1,20 +1,18 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
-import { addProject, codingStatus, listProjects, projectReadList, removeProject, type CodingStatus, type DirListing, type Project } from '../coding';
+import { addProject, codingStatus, listProjects, removeProject, type CodingStatus, type DirListing, type Project } from '../coding';
 import { ask, errorToast, toast } from '../ui';
 import AppButton from './AppButton.vue';
 import AppDialog from './AppDialog.vue';
 import AppIcon from './AppIcon.vue';
 import FolderBrowser from './FolderBrowser.vue';
 
-// Folders coders may work in. A coder only ever touches the folder you pick
-// for a task, inside a sandbox.
+// Folders coders may work in. A coder runs like your own terminal.
 const emit = defineEmits<{ added: [Project] }>();
 
 const projects = ref<Project[]>([]);
 const loaded = ref(false);
 const status = ref<CodingStatus | null>(null);
-const readLists = reactive<Record<number, string[] | undefined>>({});
 const dialog = ref<InstanceType<typeof AppDialog>>();
 const draft = reactive({ path: '~', name: '', saving: false, error: '' });
 
@@ -69,18 +67,6 @@ async function remove(p: Project) {
     errorToast(err); // "A task is open on this project."
   }
 }
-
-async function toggleRead(p: Project) {
-  if (readLists[p.id]) {
-    readLists[p.id] = undefined;
-    return;
-  }
-  try {
-    readLists[p.id] = (await projectReadList(p.id)).read;
-  } catch (err) {
-    errorToast(err);
-  }
-}
 </script>
 
 <template>
@@ -90,7 +76,7 @@ async function toggleRead(p: Project) {
         <h1 class="page-title">
           Projects
         </h1>
-        <p>Folders your coders may work in. Each task runs in a sandbox that can only change the folder you pick.</p>
+        <p>Folders your coders may work in. A coder runs like your own terminal: it can read and change any file you can, and use your keys and logins.</p>
       </div>
       <AppButton
         variant="primary"
@@ -100,11 +86,10 @@ async function toggleRead(p: Project) {
       </AppButton>
     </header>
     <div
-      v-if="status && (!status.srt || (!status.opencode.signedIn && !status.claude.signedIn))"
+      v-if="status && !status.opencode.signedIn && !status.claude.signedIn"
       class="banner"
     >
-      <span v-if="!status.srt">The sandbox isn't installed: run <code>make acp</code> (it needs bubblewrap and socat).</span>
-      <span v-else>Coding isn't signed in. For coders on OpenCode, run <code>{{ status.opencode.signIn }}</code>; for coders on Claude, run <code>{{ status.claude.signIn }}</code></span>
+      <span>Coding isn't signed in. For coders on OpenCode, run <code>{{ status.opencode.signIn }}</code>; for coders on Claude, run <code>{{ status.claude.signIn }}</code></span>
     </div>
     <div class="page-body">
       <p
@@ -134,28 +119,6 @@ async function toggleRead(p: Project) {
               >Auto</span>
             </h2>
             <code class="project-path">{{ p.path }}</code>
-            <button
-              type="button"
-              class="link-btn"
-              :aria-expanded="!!readLists[p.id]"
-              @click="toggleRead(p)"
-            >
-              What a coder can read {{ readLists[p.id] ? '▴' : '▾' }}
-            </button>
-            <ul
-              v-if="readLists[p.id]"
-              class="read-list"
-            >
-              <li
-                v-for="r in readLists[p.id]"
-                :key="r"
-              >
-                <code>{{ r }}</code>
-              </li>
-              <li class="muted">
-                Plus the system folders. Never your keys, ~/.ssh or ~/.config.
-              </li>
-            </ul>
           </div>
           <AppButton
             variant="ghost"
@@ -237,7 +200,6 @@ async function toggleRead(p: Project) {
 .project-name { @apply flex items-center gap-2 m-0 text-[15px] font-semibold; }
 .project-path { @apply max-w-full truncate text-muted text-[12.5px]; }
 .tag { @apply px-1.5 rounded-full border border-line text-muted text-[11px] font-normal; }
-.read-list { @apply flex flex-col gap-0.5 m-0 pl-4 text-[12.5px]; }
 .mode { @apply m-0 p-0 border-0; }
 .disabled { @apply text-muted; }
 </style>

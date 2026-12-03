@@ -209,21 +209,15 @@ async function copy(text: string) {
                 <span class="agent-side">
                   <span
                     class="agent-status"
-                    :class="ag.status.signedIn && coding.srt ? 'ok' : 'signed_out'"
-                  >{{ !coding.srt ? 'sandbox not installed' : ag.status.signedIn ? 'signed in' : 'signed out' }}</span>
+                    :class="ag.status.signedIn ? 'ok' : 'signed_out'"
+                  >{{ ag.status.signedIn ? 'signed in' : 'signed out' }}</span>
                 </span>
               </div>
               <p class="hint">
                 Coders on a {{ ag.name }} model sign in separately, so you can give them their own key with a spending cap.
               </p>
               <div
-                v-if="!coding.srt"
-                class="cmd-row"
-              >
-                <code class="cmd">make acp</code>
-              </div>
-              <div
-                v-else-if="!ag.status.signedIn"
+                v-if="!ag.status.signedIn"
                 class="cmd-row"
               >
                 <code class="cmd">{{ ag.status.signIn }}</code>
