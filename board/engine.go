@@ -1,0 +1,332 @@
+// Package board moves cards through a project's workflow: it starts the
+// assignee when a card reaches a work column, queues behind a busy folder,
+// stalls what cannot be worked, and records every step through the store.
+package board
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"squad/character"
+	"squad/store"
+)
+
+// RunTask runs one already-created coding task for a card. The engine starts
+// it in its own goroutine; the callback must not block the board forever.
+type RunTask func(ctx context.Context, card store.Card, task store.CodeTask, c character.Character, input string)
+
+// Engine is the board's workflow. It owns no HTTP and no agent process: the
+// server supplies RunTask, and piece 3 supplies RunCard for non-coders.
+type Engine struct {
+	Store *store.Store
+	// Roster answers who a character is (name, Coding, provider).
+	Roster *character.Roster
+	// RunTask starts a coding task's turn. Nil in a test that only inspects
+	// state; production always sets it.
+	RunTask RunTask
+}
+
+// Reconcile starts every eligible card in every live project.
+func (e *Engine) Reconcile(ctx context.Context) error {
+	projects, err := e.Store.Projects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range projects {
+		if err := e.ReconcileProject(ctx, p.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReconcileProject starts idle and queued cards in work columns, queued first.
+// A stalled card is left for the user, as the board design requires.
+func (e *Engine) ReconcileProject(ctx context.Context, projectID int64) error {
+	if _, err := e.Store.GetProject(ctx, projectID); errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	cols, err := e.Store.BoardColumns(ctx, projectID)
+	if err != nil || len(cols) == 0 {
+		return err
+	}
+	cards, err := e.Store.ProjectCards(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	var eligible []store.Card
+	for _, c := range cards {
+		col, ok := columnByID(cols, c.ColumnID)
+		if !ok || !workColumn(cols, col) {
+			continue
+		}
+		if c.State == "idle" || c.State == "queued" {
+			eligible = append(eligible, c)
+		}
+	}
+	sort.SliceStable(eligible, func(i, j int) bool {
+		a, b := eligible[i], eligible[j]
+		aq, bq := a.QueuedAt != nil, b.QueuedAt != nil
+		if aq != bq {
+			return aq
+		}
+		if aq && !a.QueuedAt.Equal(*b.QueuedAt) {
+			return a.QueuedAt.Before(*b.QueuedAt)
+		}
+		return a.ID < b.ID
+	})
+	for _, card := range eligible {
+		if err := e.StartCard(ctx, card.ID); err != nil {
+			return fmt.Errorf("card %d: %w", card.ID, err)
+		}
+	}
+	return nil
+}
+
+// StartCard evaluates one card and starts, queues or stalls it. It does
+// nothing for a card outside a work column, a working card, or a stalled card.
+func (e *Engine) StartCard(ctx context.Context, cardID int64) error {
+	card, err := e.Store.GetCard(ctx, cardID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if card.State == "working" || card.State == "stalled" {
+		return nil
+	}
+	cols, err := e.Store.BoardColumns(ctx, card.ProjectID)
+	if err != nil {
+		return err
+	}
+	col, ok := columnByID(cols, card.ColumnID)
+	if !ok || !workColumn(cols, col) {
+		return nil
+	}
+	claimed, ok, err := e.Store.ClaimCard(ctx, card.ID, []string{"idle", "queued"})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	card = claimed
+
+	project, err := e.Store.GetProject(ctx, card.ProjectID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	room, err := e.Store.GetRoom(ctx, project.RoomID)
+	if err != nil {
+		_, _, err := e.Store.StallCard(ctx, card.ID, "this project is no longer open", "not_member", "system")
+		return err
+	}
+	if !contains(room.Members, card.Assignee) {
+		name := card.Assignee
+		if c, ok := e.Roster.Get(card.Assignee); ok {
+			name = c.Name
+		}
+		_, _, err := e.Store.StallCard(ctx, card.ID, fmt.Sprintf("%s isn't in this project", name), "not_member", "system")
+		return err
+	}
+	c, ok := e.Roster.Get(card.Assignee)
+	if !ok {
+		_, _, err := e.Store.StallCard(ctx, card.ID, fmt.Sprintf("%s isn't in this project", card.Assignee), "not_member", "system")
+		return err
+	}
+
+	if !c.Coding {
+		_, _, err := e.Store.StallCard(ctx, card.ID, fmt.Sprintf("%s can't work cards yet", c.Name), "cannot_work", "system")
+		return err
+	}
+	if strings.TrimSpace(project.Path) == "" {
+		_, _, err := e.Store.StallCard(ctx, card.ID, "this project has no folder", "folder_missing", "system")
+		return err
+	}
+	task, err := e.Store.CreateStartedCodeTask(ctx, store.CodeTask{
+		CharacterID: card.Assignee, ProjectID: project.ID, CardID: card.ID,
+		Mode: project.DefaultMode, Goal: card.Title, Cwd: project.Path,
+	})
+	if errors.Is(err, store.ErrBusy) {
+		reason := "waiting for the folder"
+		if open, oerr := e.Store.OpenProjectTask(ctx, project.ID, card.Assignee); oerr == nil {
+			reason = fmt.Sprintf("waiting for task #%d", open.ID)
+		} else if open, oerr := e.Store.OpenDirectTask(ctx, project.ID); oerr == nil {
+			reason = fmt.Sprintf("waiting for task #%d to free the folder", open.ID)
+		}
+		_, _, err := e.Store.QueueCard(ctx, card.ID, reason, "system")
+		return err
+	}
+	if err != nil {
+		_, _, serr := e.Store.StallCard(ctx, card.ID, "couldn't start a task: "+err.Error(), "start_failed", "system")
+		if serr != nil {
+			return errors.Join(err, serr)
+		}
+		return err
+	}
+	if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+		CardID: card.ID, Kind: "run_started", Actor: card.Assignee, CharacterID: card.Assignee,
+		FromColumnID: &card.ColumnID, ToColumnID: &card.ColumnID, TaskID: &task.ID, Note: card.Title,
+	}); err != nil {
+		return err
+	}
+	input, err := e.CardContext(ctx, card.ID)
+	if err != nil {
+		return err
+	}
+	if e.RunTask != nil {
+		go e.RunTask(context.WithoutCancel(ctx), card, task, c, input)
+	}
+	return nil
+}
+
+// TaskEnded is called whenever a coding task ends. A task not linked to a card
+// only frees the folder; a card task records its result and moves, or stalls.
+// It is idempotent: the run_started event and the card's current column decide.
+func (e *Engine) TaskEnded(ctx context.Context, taskID int64) (err error) {
+	task, err := e.Store.GetCodeTask(ctx, taskID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rerr := e.ReconcileProject(ctx, task.ProjectID); rerr != nil && err == nil {
+			err = rerr
+		}
+	}()
+	if task.CardID == 0 {
+		return nil
+	}
+	started, err := e.Store.LatestCardEventForTask(ctx, task.ID, "run_started")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if started.ToColumnID == nil {
+		return nil
+	}
+	card, err := e.Store.GetCard(ctx, task.CardID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if card.ColumnID != *started.ToColumnID || card.State != "working" {
+		return nil // the user moved the card, or another path already handled it
+	}
+	if task.Status == "open" {
+		return nil
+	}
+	if task.Status == "done" {
+		summary := strings.TrimSpace(task.Summary)
+		if summary == "" {
+			summary = fmt.Sprintf("Task #%d finished.", task.ID)
+		}
+		_, err = e.Store.FinishCard(ctx, card.ID, task.CharacterID, task.CharacterID, summary, &task.ID)
+		return err
+	}
+	reason := fmt.Sprintf("task #%d was %s", task.ID, task.Status)
+	if s := strings.TrimSpace(task.Summary); s != "" {
+		reason += ": " + s
+	}
+	if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+		CardID: card.ID, Kind: "run_finished", Actor: task.CharacterID, CharacterID: task.CharacterID,
+		FromColumnID: &card.ColumnID, ToColumnID: &card.ColumnID, TaskID: &task.ID, Note: task.Status,
+	}); err != nil {
+		return err
+	}
+	_, _, err = e.Store.StallCard(ctx, card.ID, reason, "task_"+task.Status, "system")
+	return err
+}
+
+// SendBack is a worker's one-column return with a note.
+func (e *Engine) SendBack(ctx context.Context, cardID int64, characterID, note string) error {
+	card, err := e.Store.GetCard(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	if card.State != "working" {
+		return fmt.Errorf("card #%d is not working", cardID)
+	}
+	if _, err := e.Store.SendBackCard(ctx, cardID, characterID, note); err != nil {
+		return err
+	}
+	return e.ReconcileProject(ctx, card.ProjectID)
+}
+
+// FinishCard is a non-coding worker's finish. Coding tasks finish through
+// TaskEnded with their task id.
+func (e *Engine) FinishCard(ctx context.Context, cardID int64, characterID, result string) error {
+	card, err := e.Store.GetCard(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	if card.State != "working" {
+		return fmt.Errorf("card #%d is not working", cardID)
+	}
+	if _, err := e.Store.FinishCard(ctx, cardID, characterID, characterID, result, nil); err != nil {
+		return err
+	}
+	return e.ReconcileProject(ctx, card.ProjectID)
+}
+
+// StopCard clears a card's working/queued state for a user edit and returns its
+// open coding task, if any, so the caller closes it with the coding engine.
+func (e *Engine) StopCard(ctx context.Context, cardID int64, actor, reason string) (store.CodeTask, bool, error) {
+	if _, ok, err := e.Store.CancelCardRun(ctx, cardID, actor, reason); err != nil {
+		return store.CodeTask{}, false, err
+	} else if !ok {
+		return store.CodeTask{}, false, nil
+	}
+	task, err := e.Store.OpenCardTask(ctx, cardID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.CodeTask{}, false, nil
+	}
+	if err != nil {
+		return store.CodeTask{}, false, err
+	}
+	return task, true, nil
+}
+
+// NeedsYou is the board's count for the navigation.
+func (e *Engine) NeedsYou(ctx context.Context, projectID int64) (int, error) {
+	return e.Store.NeedsYou(ctx, projectID)
+}
+
+func columnByID(cols []store.BoardColumn, id int64) (store.BoardColumn, bool) {
+	for _, c := range cols {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return store.BoardColumn{}, false
+}
+
+// workColumn is the builder's-call rule: the first column is intake, the last
+// is Done, and a gate is a gate. Everything between is work.
+func workColumn(cols []store.BoardColumn, c store.BoardColumn) bool {
+	return c.Position > 0 && c.Position < len(cols)-1 && !c.Gate
+}
+
+func contains(list []string, want string) bool {
+	for _, got := range list {
+		if got == want {
+			return true
+		}
+	}
+	return false
+}
