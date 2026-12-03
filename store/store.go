@@ -150,6 +150,7 @@ func (s *Store) ListConversations(ctx context.Context, characterID string, limit
 				WHERE m.conversation_id = c.id AND m.role = 'user' AND m.forgotten_at IS NULL
 				ORDER BY m.id LIMIT 1), '')
 		FROM conversations c WHERE c.character_id = $1 AND c.room_id IS NULL
+			AND c.id NOT LIKE 'task:%'
 		ORDER BY c.updated_at DESC, c.id DESC
 		LIMIT $2`, characterID, limit)
 	if err != nil {

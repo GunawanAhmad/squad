@@ -59,7 +59,7 @@ func startTaskTool() *tools.Tool {
 			if mode != "direct" {
 				return text("Isolated mode isn't available yet; switch to Direct."), nil
 			}
-			p, err := env.DB.GetCodeProject(ctx, env.TaskProject)
+			p, err := env.DB.GetProject(ctx, env.TaskProject)
 			if errors.Is(err, store.ErrNotFound) {
 				return text("That project no longer exists: pick another next to the message box."), nil
 			}
@@ -70,7 +70,7 @@ func startTaskTool() *tools.Tool {
 				return text(fmt.Sprintf("Another task is already editing this folder (task #%d); wait for it to finish.", busy.ID)), nil
 			}
 			task, err := env.DB.CreateCodeTask(ctx, store.CodeTask{
-				CharacterID: env.CharacterID, ConversationID: env.ConversationID, ProjectID: p.ID,
+				CharacterID: env.CharacterID, ProjectID: p.ID,
 				Mode: mode, Goal: goal, Cwd: p.Path,
 			})
 			if errors.Is(err, store.ErrBusy) {

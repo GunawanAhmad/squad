@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,23 +15,11 @@ import (
 var ErrDuplicate = errors.New("store: already exists")
 
 // ErrBusy is a write refused because something open depends on it: a second
-// open task in a chat, a second Direct task on a folder, or removing a project
-// with an open task.
+// open task for a coder in a project, or a second Direct task on a folder.
 var ErrBusy = errors.New("store: busy")
 
-// CodeProject is a folder the user registered for coding characters.
-type CodeProject struct {
-	ID          int64
-	Name        string
-	Path        string // absolute, symlinks resolved by the caller
-	DefaultMode string // direct | isolated
-	IsGit       bool
-	AutoApprove bool // auto mode: tasks run commands without asking
-	CreatedAt   time.Time
-}
-
 // CodeTask is one coding task: a coder working in a project, from start_task
-// to finish_task or the user closing it.
+// to finish_task or the user closing it. Its thread conversation is task:<id>.
 type CodeTask struct {
 	ID             int64
 	CharacterID    string
@@ -44,6 +33,7 @@ type CodeTask struct {
 	Cwd            string
 	Summary        string
 	CreatedAt      time.Time
+	StartedAt      *time.Time // claimed to start; nil while waiting
 	EndedAt        *time.Time
 }
 
@@ -85,122 +75,57 @@ func uniqueViolation(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "23505"
 }
 
-const codeProjectCols = `id, name, path, default_mode, is_git, auto_approve, created_at`
-
-func scanCodeProject(row pgx.Row) (CodeProject, error) {
-	var p CodeProject
-	err := row.Scan(&p.ID, &p.Name, &p.Path, &p.DefaultMode, &p.IsGit, &p.AutoApprove, &p.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return CodeProject{}, ErrNotFound
-	}
-	return p, err
-}
-
-// AddCodeProject stores a project; the same path twice is ErrDuplicate.
-func (s *Store) AddCodeProject(ctx context.Context, p CodeProject) (CodeProject, error) {
-	if p.DefaultMode == "" {
-		p.DefaultMode = "direct"
-	}
-	got, err := scanCodeProject(s.pool.QueryRow(ctx, `
-		INSERT INTO code_projects (name, path, default_mode, is_git) VALUES ($1, $2, $3, $4)
-		RETURNING `+codeProjectCols, p.Name, p.Path, p.DefaultMode, p.IsGit))
-	if uniqueViolation(err) {
-		return CodeProject{}, ErrDuplicate
-	}
-	return got, err
-}
-
-// CodeProjects lists the projects not removed, by name.
-func (s *Store) CodeProjects(ctx context.Context) ([]CodeProject, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+codeProjectCols+` FROM code_projects WHERE removed_at IS NULL ORDER BY name, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []CodeProject
-	for rows.Next() {
-		p, err := scanCodeProject(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
-// GetCodeProject is one project that has not been removed.
-func (s *Store) GetCodeProject(ctx context.Context, id int64) (CodeProject, error) {
-	return scanCodeProject(s.pool.QueryRow(ctx, `SELECT `+codeProjectCols+` FROM code_projects WHERE id = $1 AND removed_at IS NULL`, id))
-}
-
-// SetCodeProjectMode changes the project's default mode.
-func (s *Store) SetCodeProjectMode(ctx context.Context, id int64, mode string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE code_projects SET default_mode = $2 WHERE id = $1 AND removed_at IS NULL`, id, mode)
-	if err == nil && tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return err
-}
-
-// SetCodeProjectAuto turns the project's auto mode on or off.
-func (s *Store) SetCodeProjectAuto(ctx context.Context, id int64, on bool) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE code_projects SET auto_approve = $2 WHERE id = $1 AND removed_at IS NULL`, id, on)
-	if err == nil && tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return err
-}
-
-// RemoveCodeProject hides the project; refused with ErrBusy while a task is
-// open on it. Its tasks keep pointing at the row.
-func (s *Store) RemoveCodeProject(ctx context.Context, id int64) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE code_projects SET removed_at = now()
-		WHERE id = $1 AND removed_at IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM code_tasks WHERE project_id = $1 AND status = 'open')`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		if _, err := s.GetCodeProject(ctx, id); err != nil {
-			return err
-		}
-		return ErrBusy
-	}
-	return nil
-}
-
 const codeTaskCols = `id, character_id, conversation_id, project_id, mode, status, goal, agent, model,
-	session_id, cwd, summary, created_at, ended_at`
+	session_id, cwd, summary, created_at, started_at, ended_at`
 
 func scanCodeTask(row pgx.Row) (CodeTask, error) {
 	var t CodeTask
 	err := row.Scan(&t.ID, &t.CharacterID, &t.ConversationID, &t.ProjectID, &t.Mode, &t.Status, &t.Goal,
-		&t.Agent, &t.Model, &t.SessionID, &t.Cwd, &t.Summary, &t.CreatedAt, &t.EndedAt)
+		&t.Agent, &t.Model, &t.SessionID, &t.Cwd, &t.Summary, &t.CreatedAt, &t.StartedAt, &t.EndedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CodeTask{}, ErrNotFound
 	}
 	return t, err
 }
 
-// CreateCodeTask opens a task. A second open task in the chat, or a second
-// open Direct task on the project, is ErrBusy.
+// CreateCodeTask opens a task in its own thread conversation (task:<id>, owned
+// by the coder). A second open task for the same coder in the project, or a
+// second open Direct task on the project, is ErrBusy.
 func (s *Store) CreateCodeTask(ctx context.Context, t CodeTask) (CodeTask, error) {
-	got, err := scanCodeTask(s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return CodeTask{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	got, err := scanCodeTask(tx.QueryRow(ctx, `
 		INSERT INTO code_tasks (character_id, conversation_id, project_id, mode, goal, cwd)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING `+codeTaskCols, t.CharacterID, t.ConversationID, t.ProjectID, t.Mode, t.Goal, t.Cwd))
+		VALUES ($1, '', $2, $3, $4, $5)
+		RETURNING `+codeTaskCols, t.CharacterID, t.ProjectID, t.Mode, t.Goal, t.Cwd))
 	if uniqueViolation(err) {
 		return CodeTask{}, ErrBusy
 	}
-	return got, err
+	if err != nil {
+		return CodeTask{}, err
+	}
+	got.ConversationID = fmt.Sprintf("task:%d", got.ID)
+	if _, err := tx.Exec(ctx, `UPDATE code_tasks SET conversation_id = $2 WHERE id = $1`, got.ID, got.ConversationID); err != nil {
+		return CodeTask{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO conversations (id, character_id) VALUES ($1, $2)`, got.ConversationID, got.CharacterID); err != nil {
+		return CodeTask{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CodeTask{}, err
+	}
+	return got, nil
 }
 
 func (s *Store) GetCodeTask(ctx context.Context, id int64) (CodeTask, error) {
 	return scanCodeTask(s.pool.QueryRow(ctx, `SELECT `+codeTaskCols+` FROM code_tasks WHERE id = $1`, id))
 }
 
-// OpenCodeTask is the chat's open task, or ErrNotFound.
+// OpenCodeTask is the open task behind a thread conversation, or ErrNotFound.
 func (s *Store) OpenCodeTask(ctx context.Context, conversationID string) (CodeTask, error) {
 	return scanCodeTask(s.pool.QueryRow(ctx, `SELECT `+codeTaskCols+` FROM code_tasks WHERE conversation_id = $1 AND status = 'open'`, conversationID))
 }

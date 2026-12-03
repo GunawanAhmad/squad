@@ -52,7 +52,7 @@ func (e *Engine) permit(taskID int64, req sdk.RequestPermissionRequest) sdk.Requ
 	if allowed {
 		return acp.AllowOnce(req)
 	}
-	if p, err := e.Store.GetCodeProject(context.WithoutCancel(turnCtx), l.project); err == nil && p.AutoApprove {
+	if p, err := e.Store.GetProject(context.WithoutCancel(turnCtx), l.project); err == nil && p.AutoApprove {
 		return acp.AllowOnce(req)
 	}
 

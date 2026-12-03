@@ -63,7 +63,7 @@ type Server struct {
 // Coder runs coding tasks: a coder's chat goes to its open task.
 type Coder interface {
 	OpenTask(ctx context.Context, conversationID string) (store.CodeTask, bool, error)
-	Project(ctx context.Context, id int64) (store.CodeProject, error)
+	Project(ctx context.Context, id int64) (store.Project, error)
 	Turn(ctx context.Context, task store.CodeTask, c runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error)
 }
 
@@ -586,7 +586,7 @@ var (
 
 // projectBlock tells a coder which project the composer picked. A chat turn
 // can't see the folder, so it points the coder at start_task for any look.
-func projectBlock(p store.CodeProject) string {
+func projectBlock(p store.Project) string {
 	kind := "a folder"
 	if p.IsGit {
 		kind = "a git repo"

@@ -108,7 +108,7 @@ type rig struct {
 	t       *testing.T
 	db      *store.Store
 	e       *Engine
-	project store.CodeProject
+	project store.Project
 	task    store.CodeTask
 	char    runner.Character
 
@@ -122,11 +122,11 @@ func newRig(t *testing.T) *rig {
 	db := storetest.New(t)
 	ctx := context.Background()
 	folder := t.TempDir()
-	p, err := db.AddCodeProject(ctx, store.CodeProject{Name: "p", Path: folder, DefaultMode: "direct"})
+	p, err := db.CreateProject(ctx, store.Project{Name: "p", Path: folder}, []string{"dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := db.CreateCodeTask(ctx, store.CodeTask{CharacterID: "dev", ConversationID: "c1", ProjectID: p.ID, Mode: "direct", Goal: "fix the login", Cwd: folder})
+	task, err := db.CreateCodeTask(ctx, store.CodeTask{CharacterID: "dev", ProjectID: p.ID, Mode: "direct", Goal: "fix the login", Cwd: folder})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +650,7 @@ func TestUndoPreviewMarksAgentFiles(t *testing.T) {
 func TestEngineOpenTask(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	task, open, err := r.e.OpenTask(ctx, "c1")
+	task, open, err := r.e.OpenTask(ctx, r.task.ConversationID)
 	if err != nil || !open || task.ID != r.task.ID {
 		t.Fatalf("open task: %v %v %+v", err, open, task)
 	}
@@ -851,7 +851,7 @@ func TestTurnEmitterDropsAfterClose(t *testing.T) {
 
 func TestAutoApproveRunsCommandsWithoutAsking(t *testing.T) {
 	r := newRig(t)
-	if err := r.db.SetCodeProjectAuto(context.Background(), r.project.ID, true); err != nil {
+	if err := r.db.SetProjectAuto(context.Background(), r.project.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	r.next = func(AgentSetup) *fakeAgent {

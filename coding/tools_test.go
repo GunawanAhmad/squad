@@ -2,6 +2,7 @@ package coding
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -28,9 +29,9 @@ func run(t *testing.T, env tools.Env, name, args string) string {
 	return res.Text
 }
 
-func project(t *testing.T, db *store.Store) store.CodeProject {
+func project(t *testing.T, db *store.Store) store.Project {
 	t.Helper()
-	p, err := db.AddCodeProject(context.Background(), store.CodeProject{Name: "p", Path: t.TempDir(), DefaultMode: "direct"})
+	p, err := db.CreateProject(context.Background(), store.Project{Name: "p", Path: t.TempDir()}, []string{"dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +42,15 @@ func TestStartTaskCreatesOpenTask(t *testing.T) {
 	db := storetest.New(t)
 	p := project(t, db)
 	run(t, toolEnv(db, "c1", p.ID, "direct"), "start_task", `{"goal":"fix login"}`)
-	task, err := db.OpenCodeTask(context.Background(), "c1")
+	task, err := db.OpenDirectTask(context.Background(), p.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if task.Goal != "fix login" || task.ProjectID != p.ID || task.Mode != "direct" || task.Cwd != p.Path || task.CharacterID != "dev" {
 		t.Fatalf("task: %+v", task)
+	}
+	if task.ConversationID != fmt.Sprintf("task:%d", task.ID) {
+		t.Fatalf("thread conversation: %q", task.ConversationID)
 	}
 }
 
@@ -81,8 +85,8 @@ func TestFinishTaskEndsOpenTask(t *testing.T) {
 	db := storetest.New(t)
 	p := project(t, db)
 	run(t, toolEnv(db, "c1", p.ID, "direct"), "start_task", `{"goal":"one"}`)
-	task, _ := db.OpenCodeTask(context.Background(), "c1")
-	run(t, toolEnv(db, "c1", 0, ""), "finish_task", `{"summary":"done it"}`)
+	task, _ := db.OpenDirectTask(context.Background(), p.ID)
+	run(t, toolEnv(db, task.ConversationID, 0, ""), "finish_task", `{"summary":"done it"}`)
 	got, err := db.GetCodeTask(context.Background(), task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +112,7 @@ func TestStartTaskNeedsCodingModel(t *testing.T) {
 	if got := run(t, env, "start_task", `{"goal":"x"}`); got != ErrNoCodingAgent.Error() {
 		t.Fatalf("text: %q", got)
 	}
-	if _, err := db.OpenCodeTask(context.Background(), "c1"); err != store.ErrNotFound {
+	if _, err := db.OpenDirectTask(context.Background(), p.ID); err != store.ErrNotFound {
 		t.Fatalf("a task was created: %v", err)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -42,47 +41,6 @@ func mkdir(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return path
-}
-
-func TestAddProjectResolvesSymlinkDuplicate(t *testing.T) {
-	_, home, h, _ := apiRig(t)
-	p := mkdir(t, filepath.Join(home, "p"))
-	if err := os.Symlink(p, filepath.Join(home, "link-to-p")); err != nil {
-		t.Fatal(err)
-	}
-	if w := call(t, h, "POST", "/api/coding/projects", `{"path":"`+p+`","name":"p"}`); w.Code != http.StatusCreated {
-		t.Fatalf("first add: %d %s", w.Code, w.Body)
-	}
-	w := call(t, h, "POST", "/api/coding/projects", `{"path":"`+filepath.Join(home, "link-to-p")+`/","name":"again"}`)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "That folder is already a project.") {
-		t.Fatalf("duplicate through a link: %d %s", w.Code, w.Body)
-	}
-}
-
-func TestAddProjectRejectsHomeAndAgentHome(t *testing.T) {
-	a, home, h, _ := apiRig(t)
-	mkdir(t, filepath.Join(a.AgentHome, "x"))
-	for _, path := range []string{"~", home, filepath.Join(a.AgentHome, "x"), "/etc", filepath.Join(home, "missing")} {
-		if w := call(t, h, "POST", "/api/coding/projects", `{"path":"`+path+`","name":"x"}`); w.Code != http.StatusBadRequest {
-			t.Fatalf("add %s: %d %s", path, w.Code, w.Body)
-		}
-	}
-}
-
-func TestAddProjectDetectsGit(t *testing.T) {
-	_, home, h, _ := apiRig(t)
-	p := mkdir(t, filepath.Join(home, "repo"))
-	if out, err := exec.Command("git", "-C", p, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	w := call(t, h, "POST", "/api/coding/projects", `{"path":"~/repo","name":"repo"}`)
-	var got struct {
-		IsGit bool   `json:"isGit"`
-		Path  string `json:"path"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.IsGit || got.Path != p {
-		t.Fatalf("project: %v %s", err, w.Body)
-	}
 }
 
 func TestDirsListsFoldersOnly(t *testing.T) {
@@ -147,14 +105,14 @@ func TestDecideUnknownApprovalIs404(t *testing.T) {
 
 func TestOpenTaskForConversation(t *testing.T) {
 	_, _, h, r := apiRig(t)
-	w := call(t, h, "GET", "/api/coding/tasks/open?conversation=c1", "")
+	w := call(t, h, "GET", "/api/coding/tasks/open?conversation="+r.task.ConversationID, "")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"goal":"fix the login"`) {
 		t.Fatalf("open task: %d %s", w.Code, w.Body)
 	}
 	if err := r.e.CloseTask(context.Background(), r.task.ID, "closed"); err != nil {
 		t.Fatal(err)
 	}
-	if w := call(t, h, "GET", "/api/coding/tasks/open?conversation=c1", ""); w.Code != http.StatusNoContent {
+	if w := call(t, h, "GET", "/api/coding/tasks/open?conversation="+r.task.ConversationID, ""); w.Code != http.StatusNoContent {
 		t.Fatalf("after close: %d %s", w.Code, w.Body)
 	}
 }
@@ -185,41 +143,6 @@ func TestTaskByIDReportsRunning(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
-func TestAddProjectRejectsFolderContainingAgentHome(t *testing.T) {
-	a, home, h, _ := apiRig(t)
-	mkdir(t, a.AgentHome)
-	// The app's own repo (agent-home's parent) and anything above it hold the
-	// chat agents' homes, backups and .env.
-	for _, path := range []string{filepath.Join(home, "squad"), filepath.Dir(filepath.Join(home, "squad"))} {
-		if path == home {
-			continue // refused for being the home folder already
-		}
-		w := call(t, h, "POST", "/api/coding/projects", `{"path":"`+path+`","name":"x"}`)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("add %s: %d %s", path, w.Code, w.Body)
-		}
-	}
-	// A sibling folder is fine.
-	sib := mkdir(t, filepath.Join(home, "other"))
-	if w := call(t, h, "POST", "/api/coding/projects", `{"path":"`+sib+`","name":"other"}`); w.Code != http.StatusCreated {
-		t.Fatalf("sibling: %d %s", w.Code, w.Body)
-	}
-}
-
-func TestSetAutoApprove(t *testing.T) {
-	_, _, h, r := apiRig(t)
-	pid := itoa(r.project.ID)
-	if w := call(t, h, "PATCH", "/api/coding/projects/"+pid, `{"autoApprove":true}`); w.Code != http.StatusNoContent {
-		t.Fatalf("patch: %d %s", w.Code, w.Body)
-	}
-	if w := call(t, h, "GET", "/api/coding/projects", ""); !strings.Contains(w.Body.String(), `"autoApprove":true`) {
-		t.Fatalf("projects: %s", w.Body)
-	}
-	if w := call(t, h, "PATCH", "/api/coding/projects/"+pid, `{"defaultMode":"isolated"}`); w.Code != http.StatusBadRequest {
-		t.Fatalf("isolated: %d %s", w.Code, w.Body)
-	}
-}
 
 func TestStatusReportsBothAgents(t *testing.T) {
 	a, _, _, _ := apiRig(t)

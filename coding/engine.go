@@ -36,7 +36,7 @@ type Agent interface {
 // AgentSetup is what NewAgent builds a task's agent from.
 type AgentSetup struct {
 	Task      store.CodeTask
-	Project   store.CodeProject
+	Project   store.Project
 	Character runner.Character
 	Permit    func(ctx context.Context, req sdk.RequestPermissionRequest) sdk.RequestPermissionResponse
 	OnUpdate  func(n sdk.SessionNotification)
@@ -144,7 +144,7 @@ func (e *Engine) closeCutTurns(ctx context.Context, t store.CodeTask) error {
 		if turn.AfterCommit != "" {
 			continue
 		}
-		project, err := e.Store.GetCodeProject(ctx, t.ProjectID)
+		project, err := e.Store.GetProject(ctx, t.ProjectID)
 		if err != nil {
 			return err
 		}
@@ -190,7 +190,7 @@ func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Charact
 	})
 	defer closeEmit()
 
-	project, err := e.Store.GetCodeProject(ctx, task.ProjectID)
+	project, err := e.Store.GetProject(ctx, task.ProjectID)
 	if err != nil {
 		return runner.Result{}, err
 	}
@@ -312,7 +312,7 @@ func turnEmitter(emit func(runner.Event)) (send func(runner.Event), closeEmit fu
 // agentFor returns the task's live agent, starting it (and resuming its
 // session) when needed. A session that can't be resumed is replaced by a
 // fresh one seeded with what happened so far.
-func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project store.CodeProject, c runner.Character,
+func (e *Engine) agentFor(ctx context.Context, task store.CodeTask, project store.Project, c runner.Character,
 	shadow *Shadow, turns []store.CodeTurn, emit func(runner.Event)) (*live, error) {
 	e.mu.Lock()
 	if e.live == nil {
@@ -566,7 +566,7 @@ func (e *Engine) turnShadow(ctx context.Context, turnID int64) (store.CodeTurn, 
 	if err != nil {
 		return turn, task, nil, err
 	}
-	project, err := e.Store.GetCodeProject(ctx, task.ProjectID)
+	project, err := e.Store.GetProject(ctx, task.ProjectID)
 	if err != nil {
 		return turn, task, nil, err
 	}
@@ -686,8 +686,8 @@ func (e *Engine) Undo(ctx context.Context, turnID int64, paths []string) (UndoRe
 
 // OpenTask is the chat's open task, if it has one.
 // Project is a registered project, for the coder's chat prompt.
-func (e *Engine) Project(ctx context.Context, id int64) (store.CodeProject, error) {
-	return e.Store.GetCodeProject(ctx, id)
+func (e *Engine) Project(ctx context.Context, id int64) (store.Project, error) {
+	return e.Store.GetProject(ctx, id)
 }
 
 func (e *Engine) OpenTask(ctx context.Context, conversationID string) (store.CodeTask, bool, error) {

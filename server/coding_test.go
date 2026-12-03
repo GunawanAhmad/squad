@@ -47,11 +47,11 @@ func (f *fakeCoder) OpenTask(_ context.Context, _ string) (store.CodeTask, bool,
 	return *f.open, true, nil
 }
 
-func (f *fakeCoder) Project(_ context.Context, id int64) (store.CodeProject, error) {
+func (f *fakeCoder) Project(_ context.Context, id int64) (store.Project, error) {
 	if id != 3 {
-		return store.CodeProject{}, store.ErrNotFound
+		return store.Project{}, store.ErrNotFound
 	}
-	return store.CodeProject{ID: 3, Name: "guna", Path: "/home/u/code/guna", IsGit: true}, nil
+	return store.Project{ID: 3, Name: "guna", Path: "/home/u/code/guna", IsGit: true}, nil
 }
 
 func (f *fakeCoder) Turn(ctx context.Context, task store.CodeTask, _ runner.Character, input, role string, emit func(runner.Event)) (runner.Result, error) {

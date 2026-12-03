@@ -53,7 +53,7 @@ func TestOpenCodeTaskConfig(t *testing.T) {
 	folder := filepath.Join(home, "code", "p")
 	cfg, err := l.taskConfig(AgentSetup{
 		Task:      store.CodeTask{ID: 7, Cwd: folder},
-		Project:   store.CodeProject{ID: 3, Path: folder, IsGit: true},
+		Project:   store.Project{ID: 3, Path: folder, IsGit: true},
 		Character: runner.Character{ID: "dev", Name: "Dev", Provider: "opencode"},
 		SessionID: "ses_1", Seed: "seed", Permit: permit, OnUpdate: onUpdate,
 	})
@@ -86,7 +86,7 @@ func TestClaudeTaskConfig(t *testing.T) {
 	folder := filepath.Join(home, "code", "p")
 	cfg, err := l.taskConfig(AgentSetup{
 		Task:      store.CodeTask{ID: 8, Cwd: folder},
-		Project:   store.CodeProject{ID: 3, Path: folder},
+		Project:   store.Project{ID: 3, Path: folder},
 		Character: runner.Character{ID: "dev", Name: "Dev", Provider: "claude"},
 	})
 	if err != nil {
@@ -116,7 +116,7 @@ func TestAppEnvOverridesUser(t *testing.T) {
 	folder := filepath.Join(home, "code", "p")
 	cfg, err := l.taskConfig(AgentSetup{
 		Task:      store.CodeTask{ID: 7, Cwd: folder},
-		Project:   store.CodeProject{ID: 3, Path: folder},
+		Project:   store.Project{ID: 3, Path: folder},
 		Character: runner.Character{ID: "dev", Name: "Dev", Provider: "opencode"},
 	})
 	if err != nil {
@@ -140,7 +140,7 @@ func TestUnknownProviderRefused(t *testing.T) {
 	l, home := newLauncher(t)
 	folder := filepath.Join(home, "code", "p")
 	_, err := l.NewAgent(AgentSetup{
-		Task: store.CodeTask{ID: 9, Cwd: folder}, Project: store.CodeProject{ID: 3, Path: folder},
+		Task: store.CodeTask{ID: 9, Cwd: folder}, Project: store.Project{ID: 3, Path: folder},
 		Character: runner.Character{ID: "dev", Name: "Dev", Provider: "openai"},
 	})
 	if !errors.Is(err, ErrNoCodingAgent) {

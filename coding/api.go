@@ -38,10 +38,6 @@ type AgentStatus struct {
 }
 
 func (a *API) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/coding/projects", a.handleProjects)
-	mux.HandleFunc("POST /api/coding/projects", a.handleAddProject)
-	mux.HandleFunc("PATCH /api/coding/projects/{id}", a.handleSetProject)
-	mux.HandleFunc("DELETE /api/coding/projects/{id}", a.handleRemoveProject)
 	mux.HandleFunc("GET /api/coding/dirs", a.handleDirs)
 	mux.HandleFunc("GET /api/coding/tasks/open", a.handleOpenTask)
 	mux.HandleFunc("GET /api/coding/tasks/{id}", a.handleTask)
@@ -53,26 +49,6 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/coding/turns/{id}/undo", a.handleUndo)
 	mux.HandleFunc("GET /api/coding/status", a.handleStatus)
 }
-
-func projectJSON(p store.CodeProject) map[string]any {
-	return map[string]any{"id": p.ID, "name": p.Name, "path": p.Path, "defaultMode": p.DefaultMode, "isGit": p.IsGit, "autoApprove": p.AutoApprove}
-}
-
-func (a *API) handleProjects(w http.ResponseWriter, r *http.Request) {
-	list, err := a.Store.CodeProjects(r.Context())
-	if err != nil {
-		httpx.ServerError(w, "projects", err)
-		return
-	}
-	out := make([]map[string]any, 0, len(list))
-	for _, p := range list {
-		out = append(out, projectJSON(p))
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-}
-
-// resolve turns what the user typed into a clean, symlink-free path, and says
-// why it can't be used when it can't.
 func (a *API) resolve(raw string) (string, string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "~" || strings.HasPrefix(raw, "~/") {
@@ -114,105 +90,6 @@ func isGitRepo(path string) bool {
 	return exec.Command("git", "-C", path, "rev-parse", "--show-toplevel").Run() == nil
 }
 
-func (a *API) handleAddProject(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Path        string `json:"path"`
-		Name        string `json:"name"`
-		DefaultMode string `json:"defaultMode"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	path, why := a.resolve(req.Path)
-	if why == "" {
-		if info, err := os.Stat(path); err != nil || !info.IsDir() {
-			why = "That is not a folder."
-		} else if home, _ := filepath.EvalSymlinks(a.Home); path == home {
-			why = "Pick a project folder, not your whole home folder."
-		} else if a.AgentHome != "" && within(path, a.AgentHome) {
-			why = "That folder belongs to the app."
-		} else if a.AgentHome != "" && contains(path, a.AgentHome) {
-			// The app's own folder holds the chat agents' homes, backups and
-			// .env: a coder working there could read or change the app itself.
-			why = "That folder holds the app itself; pick a folder that doesn't contain it."
-		}
-	}
-	if why != "" {
-		http.Error(w, why, http.StatusBadRequest)
-		return
-	}
-	if req.DefaultMode != "" && req.DefaultMode != "direct" {
-		http.Error(w, "Only Direct mode is available for now.", http.StatusBadRequest)
-		return
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		name = filepath.Base(path)
-	}
-	p, err := a.Store.AddCodeProject(r.Context(), store.CodeProject{Name: name, Path: path, DefaultMode: "direct", IsGit: isGitRepo(path)})
-	if errors.Is(err, store.ErrDuplicate) {
-		http.Error(w, "That folder is already a project.", http.StatusConflict)
-		return
-	}
-	if err != nil {
-		httpx.ServerError(w, "add project", err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, projectJSON(p))
-}
-
-func (a *API) handleSetProject(w http.ResponseWriter, r *http.Request) {
-	id, ok := httpx.PathInt(w, r)
-	if !ok {
-		return
-	}
-	var req struct {
-		DefaultMode *string `json:"defaultMode"`
-		AutoApprove *bool   `json:"autoApprove"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	if req.DefaultMode != nil && *req.DefaultMode != "direct" {
-		http.Error(w, "Only Direct mode is available for now.", http.StatusBadRequest)
-		return
-	}
-	if req.DefaultMode != nil {
-		if err := a.Store.SetCodeProjectMode(r.Context(), id, *req.DefaultMode); err != nil {
-			httpx.RecordError(w, err)
-			return
-		}
-	}
-	if req.AutoApprove != nil {
-		if err := a.Store.SetCodeProjectAuto(r.Context(), id, *req.AutoApprove); err != nil {
-			httpx.RecordError(w, err)
-			return
-		}
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (a *API) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
-	id, ok := httpx.PathInt(w, r)
-	if !ok {
-		return
-	}
-	err := a.Store.RemoveCodeProject(r.Context(), id)
-	if errors.Is(err, store.ErrBusy) {
-		http.Error(w, "A task is open on this project.", http.StatusConflict)
-		return
-	}
-	if err != nil {
-		httpx.RecordError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// handleDirs lists the folders in a folder, for the folder browser: names
-// only, never file contents, never outside the home folder.
 func (a *API) handleDirs(w http.ResponseWriter, r *http.Request) {
 	raw := r.URL.Query().Get("path")
 	if raw == "" {
