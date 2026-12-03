@@ -91,6 +91,10 @@ var (
 	ErrTooFewColumns = errors.New("store: a board needs at least two columns")
 	// ErrFirstColumn is a send-back from the intake column.
 	ErrFirstColumn = errors.New("store: the card is in the first column")
+	// ErrEdgeColumnNotEmpty is a reorder that would make a non-empty first or
+	// last column a work column (or the reverse), starting or stopping cards
+	// the user did not mean to touch.
+	ErrEdgeColumnNotEmpty = errors.New("A column with cards cannot change the first or last position. Move its cards first.")
 )
 
 const boardColumnCols = `id, project_id, name, position, COALESCE(default_owner, ''), gate, created_at`
@@ -135,7 +139,7 @@ var defaultColumns = []struct {
 // transaction (CreateProject), so a project never exists without a board.
 func createBoard(ctx context.Context, tx pgx.Tx, projectID int64) error {
 	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM board_columns WHERE project_id = $1`, projectID).Scan(&n); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM board_columns WHERE project_id = $1 AND deleted_at IS NULL`, projectID).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -153,7 +157,7 @@ func createBoard(ctx context.Context, tx pgx.Tx, projectID int64) error {
 
 // BoardColumns returns a project's columns left to right.
 func (s *Store) BoardColumns(ctx context.Context, projectID int64) ([]BoardColumn, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE project_id = $1 ORDER BY position, id`, projectID)
+	rows, err := s.pool.Query(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE project_id = $1 AND deleted_at IS NULL ORDER BY position, id`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -171,11 +175,11 @@ func (s *Store) BoardColumns(ctx context.Context, projectID int64) ([]BoardColum
 
 // GetBoardColumn is one column.
 func (s *Store) GetBoardColumn(ctx context.Context, id int64) (BoardColumn, error) {
-	return scanBoardColumn(s.pool.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1`, id))
+	return scanBoardColumn(s.pool.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 AND deleted_at IS NULL`, id))
 }
 
 func lockBoardColumns(ctx context.Context, tx pgx.Tx, projectID int64) ([]BoardColumn, error) {
-	rows, err := tx.Query(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE project_id = $1 ORDER BY position, id FOR UPDATE`, projectID)
+	rows, err := tx.Query(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE project_id = $1 AND deleted_at IS NULL ORDER BY position, id FOR UPDATE`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +198,7 @@ func lockBoardColumns(ctx context.Context, tx pgx.Tx, projectID int64) ([]BoardC
 // offsetPositions moves every position out of the way, so a reorder or an
 // insert cannot collide with the (project_id, position) unique key.
 func offsetPositions(ctx context.Context, tx pgx.Tx, projectID int64) error {
-	_, err := tx.Exec(ctx, `UPDATE board_columns SET position = position + 1000000 WHERE project_id = $1`, projectID)
+	_, err := tx.Exec(ctx, `UPDATE board_columns SET position = position + 1000000 WHERE project_id = $1 AND deleted_at IS NULL`, projectID)
 	return err
 }
 
@@ -257,12 +261,12 @@ func (s *Store) UpdateBoardColumn(ctx context.Context, id int64, name, defaultOw
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 FOR UPDATE`, id))
+	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id))
 	if err != nil {
 		return BoardColumn{}, err
 	}
 	var last int
-	if err := tx.QueryRow(ctx, `SELECT max(position) FROM board_columns WHERE project_id = $1`, col.ProjectID).Scan(&last); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT max(position) FROM board_columns WHERE project_id = $1 AND deleted_at IS NULL`, col.ProjectID).Scan(&last); err != nil {
 		return BoardColumn{}, err
 	}
 	if gate != nil && *gate && (col.Position == 0 || col.Position == last) {
@@ -287,7 +291,7 @@ func (s *Store) UpdateBoardColumn(ctx context.Context, id int64, name, defaultOw
 			return BoardColumn{}, err
 		}
 	}
-	col, err = scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1`, id))
+	col, err = scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 AND deleted_at IS NULL`, id))
 	if err != nil {
 		return BoardColumn{}, err
 	}
@@ -303,7 +307,7 @@ func (s *Store) DeleteBoardColumn(ctx context.Context, id int64) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1`, id))
+	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 AND deleted_at IS NULL`, id))
 	if err != nil {
 		return err
 	}
@@ -321,7 +325,7 @@ func (s *Store) DeleteBoardColumn(ctx context.Context, id int64) error {
 	if cards > 0 {
 		return ErrColumnNotEmpty
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM board_columns WHERE id = $1`, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE board_columns SET deleted_at = now(), position = -id, gate = false WHERE id = $1`, id); err != nil {
 		return err
 	}
 	if err := offsetPositions(ctx, tx, col.ProjectID); err != nil {
@@ -371,6 +375,31 @@ func (s *Store) ReorderBoardColumns(ctx context.Context, projectID int64, ids []
 	if len(seen) != 0 {
 		return nil, fmt.Errorf("store: reorder leaves %d columns out", len(seen))
 	}
+	// The first and last columns never start work. Moving a non-empty one
+	// inward would turn it into a work column and start every card in it.
+	for _, edge := range []struct {
+		old int64
+		new int64
+	}{
+		{cols[0].ID, ids[0]},
+		{cols[len(cols)-1].ID, ids[len(ids)-1]},
+	} {
+		if edge.old == edge.new {
+			continue
+		}
+		// Refuse if either the outgoing or incoming edge has cards: the first
+		// would start finished intake, the second would stop a column's work
+		// and make the move one-way.
+		for _, columnID := range []int64{edge.old, edge.new} {
+			var cards int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM cards WHERE column_id = $1 AND deleted_at IS NULL`, columnID).Scan(&cards); err != nil {
+				return nil, err
+			}
+			if cards > 0 {
+				return nil, ErrEdgeColumnNotEmpty
+			}
+		}
+	}
 	if err := offsetPositions(ctx, tx, projectID); err != nil {
 		return nil, err
 	}
@@ -392,14 +421,14 @@ func (s *Store) ReorderBoardColumns(ctx context.Context, projectID int64, ids []
 func normalizeEdgeGates(ctx context.Context, tx pgx.Tx, projectID int64) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE board_columns SET gate = false
-		WHERE project_id = $1 AND gate
-		  AND (position = 0 OR position = (SELECT max(position) FROM board_columns WHERE project_id = $1))`, projectID)
+		WHERE project_id = $1 AND gate AND deleted_at IS NULL
+		  AND (position = 0 OR position = (SELECT max(position) FROM board_columns WHERE project_id = $1 AND deleted_at IS NULL))`, projectID)
 	return err
 }
 
 // ClearColumnOwners drops a departed character as a column's default owner.
 func (s *Store) ClearColumnOwners(ctx context.Context, projectID int64, characterID string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE board_columns SET default_owner = NULL WHERE project_id = $1 AND default_owner = $2`, projectID, characterID)
+	_, err := s.pool.Exec(ctx, `UPDATE board_columns SET default_owner = NULL WHERE project_id = $1 AND default_owner = $2 AND deleted_at IS NULL`, projectID, characterID)
 	return err
 }
 
@@ -412,7 +441,7 @@ func (s *Store) CreateCard(ctx context.Context, c Card) (Card, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 FOR UPDATE`, c.ColumnID))
+	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, c.ColumnID))
 	if err != nil {
 		return Card{}, err
 	}
@@ -467,7 +496,7 @@ func (s *Store) ProjectCards(ctx context.Context, projectID int64) ([]Card, erro
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+cardColsC+` FROM cards c
 		JOIN board_columns col ON col.id = c.column_id
-		WHERE c.project_id = $1 AND c.deleted_at IS NULL
+		WHERE c.project_id = $1 AND c.deleted_at IS NULL AND col.deleted_at IS NULL
 		ORDER BY col.position, c.id`, projectID)
 	if err != nil {
 		return nil, err
@@ -507,7 +536,7 @@ func (s *Store) MoveCard(ctx context.Context, cardID, toColumnID int64, actor, n
 	if err != nil {
 		return Card{}, err
 	}
-	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 FOR UPDATE`, toColumnID))
+	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, toColumnID))
 	if err != nil {
 		return Card{}, err
 	}
@@ -554,18 +583,25 @@ func (s *Store) SendBackCard(ctx context.Context, cardID int64, actor, note stri
 	if err != nil {
 		return Card{}, err
 	}
-	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1`, card.ColumnID))
+	cols, err := lockBoardColumns(ctx, tx, card.ProjectID)
 	if err != nil {
 		return Card{}, err
 	}
-	if col.Position == 0 {
+	var col, prev BoardColumn
+	for i := range cols {
+		if cols[i].ID == card.ColumnID {
+			col = cols[i]
+			if i > 0 {
+				prev = cols[i-1]
+			}
+			break
+		}
+	}
+	if col.ID == 0 {
+		return Card{}, ErrNotFound
+	}
+	if col.Position == 0 || prev.ID == 0 {
 		return Card{}, ErrFirstColumn
-	}
-	prev, err := scanBoardColumn(tx.QueryRow(ctx, `
-		SELECT `+boardColumnCols+` FROM board_columns WHERE project_id = $1 AND position = $2 FOR UPDATE`,
-		card.ProjectID, col.Position-1))
-	if err != nil {
-		return Card{}, err
 	}
 	from := card.ColumnID
 	if _, err := tx.Exec(ctx, `
@@ -720,6 +756,21 @@ func (s *Store) StallCard(ctx context.Context, cardID int64, reason, stallCode, 
 	return card, true, tx.Commit(ctx)
 }
 
+// RetryStalledCard clears a stalled card only if it is still stalled. The
+// condition is the atomic guard: a second Retry must not reset the run the
+// first one just started.
+func (s *Store) RetryStalledCard(ctx context.Context, cardID int64) (Card, bool, error) {
+	card, err := scanCard(s.pool.QueryRow(ctx, `
+		UPDATE cards SET state = 'idle', state_reason = '', stall_code = '',
+			queued_at = NULL, updated_at = now()
+		WHERE id = $1 AND deleted_at IS NULL AND state = 'stalled'
+		RETURNING `+cardCols, cardID))
+	if errors.Is(err, ErrNotFound) {
+		return Card{}, false, nil
+	}
+	return card, err == nil, err
+}
+
 // CancelCardRun clears a working, queued or stalled card without a result, for
 // a user move, reassignment or delete. The caller records the stop event,
 // because it knows whether the run was a coding task or a card run.
@@ -771,15 +822,26 @@ func (s *Store) FinishCard(ctx context.Context, cardID int64, actor, characterID
 			return card, tx.Commit(ctx)
 		}
 	}
-	col, err := scanBoardColumn(tx.QueryRow(ctx, `SELECT `+boardColumnCols+` FROM board_columns WHERE id = $1`, card.ColumnID))
+	cols, err := lockBoardColumns(ctx, tx, card.ProjectID)
 	if err != nil {
 		return Card{}, err
 	}
-	next, nextErr := scanBoardColumn(tx.QueryRow(ctx, `
-		SELECT `+boardColumnCols+` FROM board_columns WHERE project_id = $1 AND position = $2`,
-		card.ProjectID, col.Position+1))
-	if nextErr != nil && !errors.Is(nextErr, ErrNotFound) {
-		return Card{}, nextErr
+	var col BoardColumn
+	for i := range cols {
+		if cols[i].ID == card.ColumnID {
+			col = cols[i]
+			break
+		}
+	}
+	if col.ID == 0 {
+		return Card{}, ErrNotFound
+	}
+	var next *BoardColumn
+	for i := range cols {
+		if cols[i].Position == col.Position+1 {
+			next = &cols[i]
+			break
+		}
 	}
 	if _, err := addCardEvent(ctx, tx, CardEvent{
 		CardID: card.ID, Kind: "result", Actor: actor, CharacterID: characterID, TaskID: taskID,
@@ -795,7 +857,7 @@ func (s *Store) FinishCard(ctx context.Context, cardID int64, actor, characterID
 			return Card{}, err
 		}
 	}
-	if nextErr == nil {
+	if next != nil {
 		if _, err := tx.Exec(ctx, `
 			UPDATE cards SET column_id = $2, state = 'idle', state_reason = '', stall_code = '',
 				queued_at = NULL, updated_at = now()
@@ -807,7 +869,7 @@ func (s *Store) FinishCard(ctx context.Context, cardID int64, actor, characterID
 		}); err != nil {
 			return Card{}, err
 		}
-		if err := applyDefaultOwner(ctx, tx, &card, next, "default owner of "+next.Name); err != nil {
+		if err := applyDefaultOwner(ctx, tx, &card, *next, "default owner of "+next.Name); err != nil {
 			return Card{}, err
 		}
 	} else {
@@ -1030,9 +1092,9 @@ func (s *Store) CardsWithPendingApprovals(ctx context.Context, projectID int64) 
 const needsYouFrom = `
 		FROM cards c
 		JOIN board_columns col ON col.id = c.column_id
-		WHERE c.deleted_at IS NULL
+		WHERE c.deleted_at IS NULL AND col.deleted_at IS NULL
 		  AND col.position > 0
-		  AND col.position < (SELECT max(position) FROM board_columns bc WHERE bc.project_id = c.project_id)
+		  AND col.position < (SELECT max(position) FROM board_columns bc WHERE bc.project_id = c.project_id AND bc.deleted_at IS NULL)
 		  AND (col.gate OR c.state = 'stalled' OR EXISTS (
 			SELECT 1 FROM code_tasks t
 			JOIN code_approvals a ON a.task_id = t.id AND a.status = 'pending'

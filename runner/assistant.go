@@ -252,7 +252,9 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		return Result{}, err
 	}
 	// A project room with one member has no listeners, so the kind says it too.
-	room := len(req.Listeners) > 0 || req.Kind == "room"
+	// A card run follows the room's memory rules even when it is alone: its
+	// result is written on a card that every member can read.
+	room := len(req.Listeners) > 0 || req.Kind == "room" || req.Kind == "card"
 	var memory string
 	if room {
 		if r.profile != nil {
@@ -321,7 +323,7 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 
 	var gate *gateTrace
 	var gateUsage llm.Usage
-	if room {
+	if room && len(req.Listeners) > 0 {
 		retrieved, gate, gateUsage = r.roomGate(ctx, req.Character, req.Listeners, req.Input, set, retrieved)
 	}
 	cctx := BuildContext(ContextInput{

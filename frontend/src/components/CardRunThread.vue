@@ -18,8 +18,10 @@ const run = ref<CardRun | null>(null);
 const card = ref<CardDetail | null>(null);
 const messages = ref<{ id: number; role: 'assistant' | 'tool'; content: string; at: string }[]>([]);
 const ready = ref(false);
+const loadError = ref('');
 let timer = 0;
 let loading = false;
+let stopped = false;
 
 const worker = computed(() => props.chars.find((c) => c.id === run.value?.characterId));
 const status = computed(() => run.value?.status ?? 'loading');
@@ -28,12 +30,21 @@ onMounted(async () => {
   await load();
   ready.value = true;
 });
-onUnmounted(() => clearTimeout(timer));
+onUnmounted(() => {
+  stopped = true;
+  clearTimeout(timer);
+});
+
+function schedule() {
+  clearTimeout(timer);
+  if (!stopped && run.value?.status === 'running') timer = window.setTimeout(load, 2000);
+}
 
 async function load() {
   if (loading) return;
   loading = true;
   try {
+    loadError.value = '';
     const out = await getCardRun(props.runId);
     run.value = out.run;
     card.value = out.card;
@@ -43,11 +54,13 @@ async function load() {
     messages.value = res.messages
       .filter((m) => (m.role === 'assistant' || m.role === 'tool') && m.content)
       .map((m) => ({ id: m.id, role: m.role as 'assistant' | 'tool', content: m.content, at: m.createdAt }));
-    if (run.value.status === 'running') timer = window.setTimeout(load, 2000);
   } catch (err) {
+    loadError.value = (err as Error).message || 'Could not load the run.';
     if (!ready.value) errorToast(err);
   } finally {
     loading = false;
+    // A failed poll must not freeze the thread: try again while it is running.
+    schedule();
   }
 }
 
@@ -70,7 +83,7 @@ function when(value?: string | null): string {
           variant="ghost"
           @click="card && emit('project', card.projectId)"
         >
-          <AppIcon name="arrowRight" /> Project
+          <AppIcon name="arrowLeft" /> Project
         </AppButton>
         <span
           v-if="worker"
@@ -102,9 +115,26 @@ function when(value?: string | null): string {
           v-if="!messages.length"
           class="empty"
         >
-          <p class="muted">
+          <p
+            v-if="loadError"
+            class="hint error"
+            role="alert"
+          >
+            {{ loadError }}
+          </p>
+          <p
+            v-else
+            class="muted"
+          >
             {{ ready ? (status === 'running' ? 'The worker is reading the card…' : 'This run left no messages.') : 'Loading…' }}
           </p>
+          <AppButton
+            v-if="loadError"
+            variant="primary"
+            @click="load"
+          >
+            Retry
+          </AppButton>
         </div>
         <template
           v-for="m in messages"

@@ -118,6 +118,14 @@ func (e *Engine) StartCard(ctx context.Context, cardID int64) error {
 	if card.State == "working" {
 		return nil
 	}
+	// A tool (finish_card/send_back) moves the card while its run is still
+	// returning. A reconcile in that window must leave the card to the run's
+	// wrapper, which ends the run and reconciles again.
+	if _, err := e.Store.OpenCardRun(ctx, card.ID); err == nil {
+		return nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
 	retry := false
 	if card.State == "stalled" {
 		c, ok := e.Roster.Get(card.Assignee)
@@ -325,6 +333,80 @@ func (e *Engine) TaskEnded(ctx context.Context, taskID int64) (err error) {
 	return err
 }
 
+// StopProject stops every card in a project and returns the coding tasks the
+// caller must close. A project is soft-deleted first, so no reconcile can
+// start a new run while the old ones are draining.
+func (e *Engine) StopProject(ctx context.Context, projectID int64, actor, reason string) ([]store.CodeTask, error) {
+	cards, err := e.Store.ProjectCards(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	var tasks []store.CodeTask
+	for _, card := range cards {
+		task, ok, err := e.StopCard(ctx, card.ID, actor, reason)
+		if err != nil {
+			return tasks, err
+		}
+		if ok {
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks, nil
+}
+
+// StopMember stops the cards assigned to one character and returns their open
+// coding tasks. The character should already be out of the project room, so no
+// reconcile can start them again.
+func (e *Engine) StopMember(ctx context.Context, projectID int64, characterID, actor, reason string) ([]store.CodeTask, error) {
+	cards, err := e.Store.ProjectCards(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	var tasks []store.CodeTask
+	for _, card := range cards {
+		if card.Assignee != characterID {
+			continue
+		}
+		task, ok, err := e.StopCard(ctx, card.ID, actor, reason)
+		if err != nil {
+			return tasks, err
+		}
+		if ok {
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks, nil
+}
+
+// RetryCard clears a stalled card and asks the board to evaluate it again. It
+// is the user's "try this step once more" without moving the card out and back.
+func (e *Engine) RetryCard(ctx context.Context, cardID int64, actor string) (store.Card, error) {
+	card, err := e.Store.GetCard(ctx, cardID)
+	if err != nil {
+		return store.Card{}, err
+	}
+	if card.State != "stalled" {
+		return card, fmt.Errorf("card #%d is not stalled", card.ID)
+	}
+	card, ok, err := e.Store.RetryStalledCard(ctx, card.ID)
+	if err != nil {
+		return store.Card{}, err
+	}
+	if !ok {
+		// A concurrent retry (or a finish) already moved it on.
+		return e.Store.GetCard(ctx, cardID)
+	}
+	if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+		CardID: card.ID, Kind: "retried", Actor: actor, Note: "retried the card",
+	}); err != nil {
+		return store.Card{}, err
+	}
+	if err := e.ReconcileProject(ctx, card.ProjectID); err != nil {
+		return store.Card{}, err
+	}
+	return e.Store.GetCard(ctx, card.ID)
+}
+
 // SendBack is a worker's one-column return with a note.
 func (e *Engine) SendBack(ctx context.Context, cardID int64, characterID, note string) error {
 	card, err := e.Store.GetCard(ctx, cardID)
@@ -484,6 +566,107 @@ func (e *Engine) finishCardRun(ctx context.Context, run store.CardRun, runErr er
 	if err := e.ReconcileProject(ctx, card.ProjectID); err != nil {
 		log.Printf("board: card run %d: reconciling: %v", current.ID, err)
 	}
+}
+
+// RecoverRuns closes the card runs a restart interrupted. No goroutine owns
+// them any more, so they would otherwise leave a card Working forever and
+// block its next run. A run that had already moved its card is only ended; a
+// card still marked working is stalled for the user.
+func (e *Engine) RecoverRuns(ctx context.Context) error {
+	runs, err := e.Store.RunningCardRuns(ctx)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		const summary = "the app restarted before the run finished"
+		if _, err := e.Store.EndCardRun(ctx, run.ID, "failed", summary); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue // another path ended it first
+			}
+			return err
+		}
+		started, serr := e.Store.LatestCardEventForRun(ctx, run.ID, "run_started")
+		if serr != nil && !errors.Is(serr, store.ErrNotFound) {
+			log.Printf("board: recovering card run %d: %v", run.ID, serr)
+		}
+		var from, to *int64
+		if serr == nil {
+			from, to = started.FromColumnID, started.ToColumnID
+		}
+		if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+			CardID: run.CardID, Kind: "run_finished", Actor: "system", CharacterID: run.CharacterID,
+			FromColumnID: from, ToColumnID: to, RunID: &run.ID,
+			Note: summary, Payload: []byte(`{"status":"failed"}`),
+		}); err != nil {
+			log.Printf("board: recovering card run %d: recording its end: %v", run.ID, err)
+		}
+		card, err := e.Store.GetCard(ctx, run.CardID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if card.State != "working" {
+			continue
+		}
+		if _, _, err := e.Store.StallCard(ctx, card.ID, summary, "run_failed", "system"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecoverWorking fixes cards a crash left "working" with nothing running them.
+// A card with an open card run or an open coding task is still owned by that
+// step (the task may be waiting for the user), so it is left alone. A card
+// whose latest run ended but whose state never followed is stalled.
+func (e *Engine) RecoverWorking(ctx context.Context) error {
+	projects, err := e.Store.Projects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, project := range projects {
+		cards, err := e.Store.ProjectCards(ctx, project.ID)
+		if err != nil {
+			return err
+		}
+		for _, card := range cards {
+			if card.State != "working" {
+				continue
+			}
+			if _, err := e.Store.OpenCardRun(ctx, card.ID); err == nil {
+				continue
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if _, err := e.Store.OpenCardTask(ctx, card.ID); err == nil {
+				continue
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			started, err := e.Store.LatestCardRunStarted(ctx, card.ID)
+			if err == nil && started.TaskID != nil && started.ToColumnID != nil && *started.ToColumnID == card.ColumnID {
+				// Only the task whose run started in this column, and whose end
+				// the board has not recorded, can resolve this card.
+				if _, ferr := e.Store.LatestCardEventForTask(ctx, *started.TaskID, "run_finished"); errors.Is(ferr, store.ErrNotFound) {
+					if err := e.TaskEnded(ctx, *started.TaskID); err != nil {
+						return err
+					}
+					continue
+				} else if ferr != nil && !errors.Is(ferr, store.ErrNotFound) {
+					return ferr
+				}
+			}
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if _, _, err := e.Store.StallCard(ctx, card.ID, "the card was left working with nothing running", "run_failed", "system"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // NeedsYou is the board's count for the navigation.

@@ -83,10 +83,14 @@ func (a *API) cardSummary(ctx context.Context, c store.Card, cols []store.BoardC
 	}
 	out["latestResult"] = latestResult
 	var latestTask int64
+	latestTaskOpen := false
 	if tasks, err := a.Store.CardTasks(ctx, c.ID); err == nil && len(tasks) > 0 {
 		latestTask = tasks[len(tasks)-1].ID
+		latestTaskOpen = tasks[len(tasks)-1].Status == "open"
 	}
 	out["latestTaskId"] = latestTask
+	out["latestTaskOpen"] = latestTaskOpen
+	out["latestTaskRunning"] = latestTaskOpen && a.TaskRunning != nil && a.TaskRunning(latestTask)
 	return out
 }
 
@@ -328,11 +332,12 @@ func (a *API) handleCreateCard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handlePatchCard(w http.ResponseWriter, r *http.Request) {
+	ctx := context.WithoutCancel(r.Context())
 	card, ok := a.card(w, r)
 	if !ok {
 		return
 	}
-	p, err := a.Store.GetProject(r.Context(), card.ProjectID)
+	p, err := a.Store.GetProject(ctx, card.ProjectID)
 	if err != nil {
 		httpx.ServerError(w, "project", err)
 		return
@@ -347,7 +352,7 @@ func (a *API) handlePatchCard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	cols, err := a.Store.BoardColumns(r.Context(), p.ID)
+	cols, err := a.Store.BoardColumns(ctx, p.ID)
 	if err != nil {
 		httpx.ServerError(w, "board", err)
 		return
@@ -372,7 +377,7 @@ func (a *API) handlePatchCard(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Assignee != nil {
 		assignee := strings.TrimSpace(*req.Assignee)
-		if assignee == store.UserSpeaker || !a.projectMember(r.Context(), p, assignee) {
+		if assignee == store.UserSpeaker || !a.projectMember(ctx, p, assignee) {
 			http.Error(w, "the assignee must be a current member", http.StatusBadRequest)
 			return
 		}
@@ -382,7 +387,7 @@ func (a *API) handlePatchCard(w http.ResponseWriter, r *http.Request) {
 		(req.Assignee != nil && *req.Assignee != card.Assignee)
 	var stopped *store.CodeTask
 	if runChanges && a.Board != nil {
-		if task, ok, err := a.Board.StopCard(r.Context(), card.ID, "me", "edited"); err != nil {
+		if task, ok, err := a.Board.StopCard(ctx, card.ID, "me", "edited"); err != nil {
 			httpx.ServerError(w, "stop card", err)
 			return
 		} else if ok {
@@ -397,21 +402,21 @@ func (a *API) handlePatchCard(w http.ResponseWriter, r *http.Request) {
 		if req.Description != nil {
 			description = *req.Description
 		}
-		card, err = a.Store.UpdateCardText(r.Context(), card.ID, title, description)
+		card, err = a.Store.UpdateCardText(ctx, card.ID, title, description)
 		if err != nil {
 			httpx.ServerError(w, "update card", err)
 			return
 		}
 	}
 	if req.ColumnID != nil && *req.ColumnID != card.ColumnID {
-		card, err = a.Store.MoveCard(r.Context(), card.ID, *req.ColumnID, store.UserSpeaker, "")
+		card, err = a.Store.MoveCard(ctx, card.ID, *req.ColumnID, store.UserSpeaker, "")
 		if err != nil {
 			httpx.ServerError(w, "move card", err)
 			return
 		}
 	}
 	if req.Assignee != nil && *req.Assignee != card.Assignee {
-		card, _, err = a.Store.AssignCard(r.Context(), card.ID, *req.Assignee, store.UserSpeaker, "you reassigned the card")
+		card, _, err = a.Store.AssignCard(ctx, card.ID, *req.Assignee, store.UserSpeaker, "you reassigned the card")
 		if err != nil {
 			httpx.ServerError(w, "assign card", err)
 			return
@@ -420,19 +425,50 @@ func (a *API) handlePatchCard(w http.ResponseWriter, r *http.Request) {
 	// Close the stopped task after the card has its new column/assignee: its
 	// end hook then sees a card that is no longer that run and leaves it alone.
 	if stopped != nil && a.Tasks != nil {
-		if err := a.Tasks.CloseTask(r.Context(), stopped.ID, "closed"); err != nil {
+		if err := a.Tasks.CloseTask(ctx, stopped.ID, "closed"); err != nil {
 			log.Printf("card %d: closing task %d: %v", card.ID, stopped.ID, err)
 		}
 	}
 	if runChanges {
-		a.startCard(r.Context(), card.ID)
+		a.startCard(ctx, card.ID)
 	}
-	card, err = a.Store.GetCard(r.Context(), card.ID)
+	card, err = a.Store.GetCard(ctx, card.ID)
 	if err != nil {
 		httpx.ServerError(w, "card", err)
 		return
 	}
-	out, err := a.cardDetailJSON(r.Context(), card)
+	out, err := a.cardDetailJSON(ctx, card)
+	if err != nil {
+		httpx.ServerError(w, "card", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (a *API) handleRetryCard(w http.ResponseWriter, r *http.Request) {
+	ctx := context.WithoutCancel(r.Context())
+	card, ok := a.card(w, r)
+	if !ok {
+		return
+	}
+	if card.State != "stalled" {
+		http.Error(w, "This card is not stalled.", http.StatusConflict)
+		return
+	}
+	if a.Board == nil {
+		http.Error(w, "the board is not available", http.StatusConflict)
+		return
+	}
+	card, err := a.Board.RetryCard(ctx, card.ID, store.UserSpeaker)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "no such card", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		httpx.ServerError(w, "retry card", err)
+		return
+	}
+	out, err := a.cardDetailJSON(ctx, card)
 	if err != nil {
 		httpx.ServerError(w, "card", err)
 		return
@@ -441,25 +477,26 @@ func (a *API) handlePatchCard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteCard(w http.ResponseWriter, r *http.Request) {
+	ctx := context.WithoutCancel(r.Context())
 	card, ok := a.card(w, r)
 	if !ok {
 		return
 	}
 	var stopped *store.CodeTask
 	if a.Board != nil {
-		if task, ok, err := a.Board.StopCard(r.Context(), card.ID, "me", "deleted"); err != nil {
+		if task, ok, err := a.Board.StopCard(ctx, card.ID, "me", "deleted"); err != nil {
 			httpx.ServerError(w, "stop card", err)
 			return
 		} else if ok {
 			stopped = &task
 		}
 	}
-	if _, err := a.Store.DeleteCard(r.Context(), card.ID, store.UserSpeaker); err != nil {
+	if _, err := a.Store.DeleteCard(ctx, card.ID, store.UserSpeaker); err != nil {
 		httpx.ServerError(w, "delete card", err)
 		return
 	}
 	if stopped != nil && a.Tasks != nil {
-		if err := a.Tasks.CloseTask(r.Context(), stopped.ID, "closed"); err != nil {
+		if err := a.Tasks.CloseTask(ctx, stopped.ID, "closed"); err != nil {
 			log.Printf("card %d: closing task %d: %v", card.ID, stopped.ID, err)
 		}
 	}
@@ -601,7 +638,11 @@ func (a *API) handleOrderColumns(w http.ResponseWriter, r *http.Request) {
 	}
 	cols, err := a.Store.ReorderBoardColumns(r.Context(), p.ID, req.IDs)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrEdgeColumnNotEmpty) {
+			status = http.StatusConflict
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	a.reconcile(r.Context(), p.ID)
@@ -636,6 +677,7 @@ func (a *API) startCard(ctx context.Context, id int64) {
 	if a.Board == nil {
 		return
 	}
+	ctx = context.WithoutCancel(ctx)
 	if err := a.Board.StartCard(ctx, id); err != nil {
 		log.Printf("card %d: %v", id, err)
 	}
@@ -645,6 +687,7 @@ func (a *API) reconcile(ctx context.Context, projectID int64) {
 	if a.Board == nil {
 		return
 	}
+	ctx = context.WithoutCancel(ctx)
 	if err := a.Board.ReconcileProject(ctx, projectID); err != nil {
 		log.Printf("project %d: board: %v", projectID, err)
 	}

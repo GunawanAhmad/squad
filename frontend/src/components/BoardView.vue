@@ -8,7 +8,7 @@ import CharacterPortrait from './CharacterPortrait.vue';
 // and latest result. The first column is intake and the last is Done; neither
 // starts work. Clicking a card opens its detail.
 const props = defineProps<{ board: Board; chars: Character[] }>();
-const emit = defineEmits<{ openCard: [id: number]; newCard: [] }>();
+const emit = defineEmits<{ openCard: [id: number]; newCard: [columnId: number] }>();
 
 function cardsIn(column: BoardColumn): BoardCard[] {
   return props.board.cards.filter((c) => c.columnId === column.id);
@@ -25,7 +25,10 @@ function columnOf(card: BoardCard): BoardColumn | undefined {
 function status(card: BoardCard): string {
   if (card.needsApproval) return 'Needs approval';
   if (card.state === 'stalled') return card.stateReason || 'Waiting for you';
-  if (card.state === 'working') return 'Working';
+  if (card.state === 'working') {
+    if (card.latestTaskId && card.latestTaskOpen && !card.latestTaskRunning) return `Reply in task #${card.latestTaskId}`;
+    return card.latestTaskId ? `Working · task #${card.latestTaskId}` : 'Working';
+  }
   if (card.state === 'queued') return card.stateReason || 'Queued';
   if (columnOf(card)?.gate) return 'Waits for you';
   return '';
@@ -33,6 +36,7 @@ function status(card: BoardCard): string {
 
 function statusClass(card: BoardCard): string {
   if (card.needsApproval || card.state === 'stalled') return 'alert';
+  if (card.state === 'working' && card.latestTaskOpen && !card.latestTaskRunning) return 'alert';
   if (card.state === 'working') return 'live';
   if (card.state === 'queued') return 'queued';
   return '';
@@ -121,7 +125,7 @@ const empty = computed(() => props.board.cards.length === 0);
           v-if="col.work"
           type="button"
           class="column-add muted"
-          @click="emit('newCard')"
+          @click="emit('newCard', col.id)"
         >
           + New card
         </button>
@@ -136,7 +140,7 @@ const empty = computed(() => props.board.cards.length === 0);
 .board-view { @apply flex-1 min-h-0 overflow-x-auto p-3; }
 .board-empty { @apply px-2 pb-2; }
 .board { @apply flex gap-3 h-full min-h-0 items-start; }
-.column { @apply flex flex-col gap-2 w-64 shrink-0 max-h-full min-h-24 p-2 rounded-lg border border-line bg-surface; }
+.column { @apply flex flex-col gap-2 w-64 shrink-0 max-h-full min-h-24 p-2 rounded-lg border border-line bg-surface overflow-y-auto; }
 .column.gate { @apply border-dashed; }
 .column.edge { @apply bg-surface-deep; }
 .column-head { @apply flex items-center gap-1.5 px-1; }

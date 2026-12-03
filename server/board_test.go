@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -184,5 +185,53 @@ func TestProjectRoomHasTheBoardPrompt(t *testing.T) {
 	}
 	if strings.Contains(fake.Requests()[1].System, "<board>") {
 		t.Fatalf("a 1:1 prompt got the board:\n%s", fake.Requests()[1].System)
+	}
+}
+
+func TestChatFailureStillStartsTheCard(t *testing.T) {
+	s, db, _ := projectServer(t, &fakeCoder{},
+		llm.FakeStep{
+			Exec: []llm.FakeExec{{Call: llm.ToolCall{
+				Name:      "create_card",
+				Arguments: `{"title":"Cut off","description":"The chat stopped after this.","assignee":"ria","column":"Doing"}`,
+			}}},
+			Err: errors.New("the model stopped after creating the card"),
+		},
+		llm.FakeStep{
+			Exec: []llm.FakeExec{{Call: llm.ToolCall{Name: "finish_card", Arguments: `{"result":"carried on"}`}}},
+			Text: "Done.",
+		},
+	)
+	boardTestEngine(t, s, db)
+	ctx := context.Background()
+	p, err := db.CreateProject(ctx, store.Project{Name: "Research"}, []string{"ria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := doJSON(t, s.handler(), "POST", "/api/rooms/"+p.RoomID+"/messages", `{"content":"file a card"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("post: %d %s", w.Code, w.Body)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cards, err := db.ProjectCards(ctx, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cards) == 1 {
+			card := cards[0]
+			if card.State == "idle" && card.ColumnID != 0 {
+				cols, _ := db.BoardColumns(ctx, p.ID)
+				for _, col := range cols {
+					if col.ID == card.ColumnID && col.Name == "Sign off" {
+						return
+					}
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the card made before the chat error never ran: %+v", cards)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

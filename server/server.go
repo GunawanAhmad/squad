@@ -657,11 +657,51 @@ func (s *Server) RunCardTask(ctx context.Context, card store.Card, task store.Co
 	provider, model, err := character.ResolveModel(c, "", available, runner.DefaultModel(available, set.DefaultModel))
 	if err != nil {
 		log.Printf("card %d: task %d: %v", card.ID, task.ID, err)
+		s.failCardTask(ctx, task, err.Error())
 		return
 	}
 	char := character.ToAssistant(c, provider, model)
 	if _, err := s.runTaskTurn(context.WithoutCancel(ctx), task, char, input, "trigger", func(runner.Event) {}); err != nil {
 		log.Printf("card %d: task %d: %v", card.ID, task.ID, err)
+		// Stop cancels a turn and deliberately leaves the task open, so the
+		// user can keep talking in its thread. Only a real failure ends it.
+		if !errors.Is(err, context.Canceled) {
+			s.failCardTask(ctx, task, err.Error())
+		}
+	}
+}
+
+// failCardTask ends a task whose worker could not even start, or whose turn
+// returned a real error while the task was still open. The reason is kept as
+// the task summary so the card can say why it stopped. Without this the card
+// stays Working with nothing running it.
+func (s *Server) failCardTask(ctx context.Context, task store.CodeTask, reason string) {
+	ctx = context.WithoutCancel(ctx)
+	now, err := s.db.GetCodeTask(ctx, task.ID)
+	if err != nil || now.Status != "open" {
+		return
+	}
+	if reason == "" {
+		reason = "the worker failed"
+	}
+	// Set the summary before CloseTask: CloseTask ends the row without one.
+	if s.records != nil {
+		if err := s.records.EndCodeTask(ctx, task.ID, "failed", reason); err != nil {
+			log.Printf("card %d: task %d: failing a run: %v", task.CardID, task.ID, err)
+		}
+	}
+	if closer, ok := s.coding.(interface {
+		CloseTask(context.Context, int64, string) error
+	}); ok {
+		if err := closer.CloseTask(ctx, task.ID, "failed"); err != nil {
+			log.Printf("card %d: task %d: closing a failed run: %v", task.CardID, task.ID, err)
+		}
+		return
+	}
+	if s.board != nil {
+		if err := s.board.TaskEnded(ctx, task.ID); err != nil {
+			log.Printf("card %d: task %d: board after a failed run: %v", task.CardID, task.ID, err)
+		}
 	}
 }
 

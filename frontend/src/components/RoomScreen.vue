@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api } from '../api';
 import { readNDJSON } from '../ndjson';
 import { useStickyScroll } from '../scroll';
@@ -11,7 +11,7 @@ import AppIcon from './AppIcon.vue';
 import RoomSheet from './RoomSheet.vue';
 import type { Character, Message, PortraitState, Room, StoredMessage } from '../types';
 
-const props = defineProps<{ room: Room; chars: Character[] }>();
+const props = defineProps<{ room: Room; chars: Character[]; shown?: boolean }>();
 const emit = defineEmits<{ updated: [Room]; deleted: [id: string]; pick: [Character] }>();
 
 const messages = ref<Message[]>([]);
@@ -85,6 +85,16 @@ onMounted(async () => {
   }
 });
 onUnmounted(() => controller?.abort());
+
+// The project screen keeps this chat mounted while Board is showing. Its first
+// scroll and focus happen while hidden, so repeat them when the tab comes back.
+watch(() => props.shown, (on) => {
+  if (!on) return;
+  void nextTick(() => {
+    toBottom();
+    inputEl.value?.focus();
+  });
+});
 
 async function view(session: number | null) {
   if (session === props.room.session) session = null;

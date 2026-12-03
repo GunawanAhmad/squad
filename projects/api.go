@@ -27,8 +27,10 @@ type API struct {
 	Store  *store.Store
 	Roster *character.Roster
 	Tasks  TaskCloser
-	Board  *board.Engine // the project's board; nil only in a test that does not use it
-	Home   string        // the user's home: projects and browsing stay inside it
+	// TaskRunning says whether a coding task's turn is active now. Nil in tests.
+	TaskRunning func(taskID int64) bool
+	Board       *board.Engine // the project's board; nil only in a test that does not use it
+	Home        string        // the user's home: projects and browsing stay inside it
 	// AgentHome is agent-home: never a project, and a project may not contain
 	// it. Empty means no check.
 	AgentHome string
@@ -57,6 +59,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/board/columns/{id}", a.handleUpdateColumn)
 	mux.HandleFunc("DELETE /api/board/columns/{id}", a.handleDeleteColumn)
 	mux.HandleFunc("GET /api/cards/{id}", a.handleGetCard)
+	mux.HandleFunc("POST /api/cards/{id}/retry", a.handleRetryCard)
 	mux.HandleFunc("PATCH /api/cards/{id}", a.handlePatchCard)
 	mux.HandleFunc("DELETE /api/cards/{id}", a.handleDeleteCard)
 	mux.HandleFunc("GET /api/card-runs/{id}", a.handleGetCardRun)
@@ -276,17 +279,35 @@ func (a *API) handlePatch(w http.ResponseWriter, r *http.Request) {
 	a.writeProject(w, r, p.ID, http.StatusOK)
 }
 
-// handleDelete closes every open task and soft-deletes the project and its
-// room. Every member keeps its copy.
+// handleDelete stops every card, closes every open task and soft-deletes the
+// project and its room. Every member keeps its copy.
 func (a *API) handleDelete(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.project(w, r)
 	if !ok {
 		return
 	}
-	// Closing a task can free the folder and start a queued card, so drain the
-	// project a few times before the project goes away.
+	// Delete first: a reconcile that runs while we drain the board must find no
+	// project and start no new card. The card rows and their history stay.
+	if err := a.Store.DeleteProject(r.Context(), p.ID); err != nil {
+		httpx.RecordError(w, err)
+		return
+	}
+	cleanup := context.WithoutCancel(r.Context())
+	if a.Board != nil {
+		tasks, err := a.Board.StopProject(cleanup, p.ID, "me", "the project was deleted")
+		if err != nil {
+			httpx.ServerError(w, "stop project cards", err)
+			return
+		}
+		for _, t := range tasks {
+			if err := a.Tasks.CloseTask(cleanup, t.ID, "closed"); err != nil {
+				log.Printf("project %d: closing task %d: %v", p.ID, t.ID, err)
+			}
+		}
+	}
+	// Tasks that were not linked to a card still belong to the project.
 	for attempt := 0; attempt < 8; attempt++ {
-		tasks, err := a.Store.ProjectTasks(r.Context(), p.ID)
+		tasks, err := a.Store.ProjectTasks(cleanup, p.ID)
 		if err != nil {
 			httpx.ServerError(w, "project tasks", err)
 			return
@@ -297,7 +318,7 @@ func (a *API) handleDelete(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			open++
-			if err := a.Tasks.CloseTask(r.Context(), t.ID, "closed"); err != nil {
+			if err := a.Tasks.CloseTask(cleanup, t.ID, "closed"); err != nil {
 				httpx.ServerError(w, "close task", err)
 				return
 			}
@@ -305,10 +326,6 @@ func (a *API) handleDelete(w http.ResponseWriter, r *http.Request) {
 		if open == 0 {
 			break
 		}
-	}
-	if err := a.Store.DeleteProject(r.Context(), p.ID); err != nil {
-		httpx.RecordError(w, err)
-		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -341,23 +358,16 @@ func (a *API) handleAddMember(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, projectJSON(p, room))
 }
 
-// handleRemoveMember closes the coder's open task in the project, then takes
-// it out of the room. The character keeps its copy.
+// handleRemoveMember takes the character out of the room first, then stops its
+// card runs and closes its task. Leaving it first means a reconcile cannot
+// start its queued card while we are stopping the old one. The character keeps
+// its copy of the chat.
 func (a *API) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.project(w, r)
 	if !ok {
 		return
 	}
 	cid := r.PathValue("cid")
-	if task, err := a.Store.OpenProjectTask(r.Context(), p.ID, cid); err == nil {
-		if err := a.Tasks.CloseTask(r.Context(), task.ID, "closed"); err != nil {
-			httpx.ServerError(w, "close task", err)
-			return
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		httpx.ServerError(w, "open task", err)
-		return
-	}
 	room, err := a.Store.RemoveRoomMember(r.Context(), p.RoomID, cid)
 	switch {
 	case errors.Is(err, store.ErrTooFewMembers):
@@ -370,10 +380,33 @@ func (a *API) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, "remove member", err)
 		return
 	}
-	if err := a.Store.ClearColumnOwners(r.Context(), p.ID, cid); err != nil {
+	cleanup := context.WithoutCancel(r.Context())
+	if a.Board != nil {
+		tasks, err := a.Board.StopMember(cleanup, p.ID, cid, "me", "removed from the project")
+		if err != nil {
+			httpx.ServerError(w, "stop member cards", err)
+			return
+		}
+		for _, t := range tasks {
+			if err := a.Tasks.CloseTask(cleanup, t.ID, "closed"); err != nil {
+				log.Printf("project %d: closing task %d: %v", p.ID, t.ID, err)
+			}
+		}
+	}
+	// A task that never had a card still belongs to this member.
+	if task, err := a.Store.OpenProjectTask(cleanup, p.ID, cid); err == nil {
+		if err := a.Tasks.CloseTask(cleanup, task.ID, "closed"); err != nil {
+			httpx.ServerError(w, "close task", err)
+			return
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		httpx.ServerError(w, "open task", err)
+		return
+	}
+	if err := a.Store.ClearColumnOwners(cleanup, p.ID, cid); err != nil {
 		log.Printf("project %d: clearing column owners for %s: %v", p.ID, cid, err)
 	}
-	a.reconcile(r.Context(), p.ID)
+	a.reconcile(cleanup, p.ID)
 	httpx.WriteJSON(w, http.StatusOK, projectJSON(p, room))
 }
 

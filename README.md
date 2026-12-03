@@ -274,7 +274,9 @@ hands the turn on, the share gate, each member's own copy as memory).
   coding approval. The board header shows it for the project; the Projects
   item in the navigation shows it across projects. A card that cannot be
   worked stays in its column with the reason on it (for example "this project
-  has no folder") and counts until you move or reassign it.
+  has no folder") and counts until you move it, reassign it, or press Retry.
+  Reordering can't change which column is first or last while either edge has
+  cards; empty edges can move.
 - **Non-coding workers.** Any character without coding tools (a researcher, a
   reviewer, an assistant) works a card as a **card run**: a background turn in
   its own conversation (`card_run:<id>`), not a coding task and not a room
@@ -290,7 +292,7 @@ hands the turn on, the share gate, each member's own copy as memory).
   card's newest finished coding task.
 - **The upgrade retry.** Cards stalled as "can't work cards yet" in an earlier
   build start automatically on the next reconcile. A failed run is not retried
-  automatically; you move or reassign the card.
+  automatically; you move it, reassign it, or press Retry.
 - **API.** `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}`,
   `POST /api/projects/{id}/members` with `{characterId}`,
   `DELETE /api/projects/{id}/members/{cid}`,

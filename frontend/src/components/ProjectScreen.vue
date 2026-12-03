@@ -25,7 +25,9 @@ const project = ref<Project | null>(null);
 const tasks = ref<ProjectTask[]>([]);
 const board = ref<Board | null>(null);
 const ready = ref(false);
+const loadError = ref('');
 const view = ref<'board' | 'chat'>('board');
+const chatOpened = ref(false); // mount the chat only when it is first shown
 const inviteId = ref('');
 const busy = ref(false);
 const cardId = ref(0);
@@ -33,6 +35,7 @@ const workflow = ref<InstanceType<typeof BoardWorkflow>>();
 const newCardDialog = ref<InstanceType<typeof AppDialog>>();
 const draft = reactive({ title: '', description: '', columnId: '', assignee: '', saving: false, error: '' });
 let boardTimer = 0;
+let alive = true;
 
 const members = computed(() =>
   (project.value?.room.members ?? []).map((id) => props.chars.find((c) => c.id === id)).filter((c): c is Character => !!c),
@@ -40,6 +43,15 @@ const members = computed(() =>
 const outsiders = computed(() => props.chars.filter((c) => !project.value?.room.members.includes(c.id)));
 const columnOptions = computed(() => (board.value?.columns ?? []).map((c) => ({ value: String(c.id), label: c.name })));
 const memberOptions = computed(() => members.value.map((c) => ({ value: c.id, label: c.name })));
+const firstNeed = computed(() => {
+  const b = board.value;
+  if (!b) return null;
+  return b.cards.find((c) =>
+    c.needsApproval ||
+    c.state === 'stalled' ||
+    b.columns.find((col) => col.id === c.columnId)?.gate,
+  ) ?? null;
+});
 
 function coderName(id: string): string {
   return props.chars.find((c) => c.id === id)?.name ?? id;
@@ -50,15 +62,20 @@ function taskStatus(t: ProjectTask): string {
 }
 
 async function load() {
-  const [p, t, b] = await Promise.all([
-    getProject(props.projectId),
-    listProjectTasks(props.projectId),
-    getBoard(props.projectId),
-  ]);
-  project.value = p;
-  tasks.value = t;
-  board.value = b;
-  ready.value = true;
+  loadError.value = '';
+  try {
+    const [p, t, b] = await Promise.all([
+      getProject(props.projectId),
+      listProjectTasks(props.projectId),
+      getBoard(props.projectId),
+    ]);
+    project.value = p;
+    tasks.value = t;
+    board.value = b;
+    ready.value = true;
+  } catch {
+    loadError.value = 'Could not load the project.';
+  }
 }
 
 async function reload() {
@@ -71,22 +88,29 @@ async function reload() {
 }
 
 onMounted(async () => {
-  try {
-    await load();
-  } catch (err) {
-    errorToast(err);
-  }
-  // A working card or a card run changes on its own; keep the board honest.
+  await load();
+  if (!alive) return;
+  // A working card or a card run changes on its own; keep the board and the
+  // Tasks panel honest in both views, so "Needs you" does not go stale.
   boardTimer = window.setInterval(async () => {
-    if (view.value !== 'board' || !board.value) return;
+    if (!board.value || !alive) return;
     try {
-      board.value = await getBoard(props.projectId);
+      const [freshBoard, freshTasks] = await Promise.all([
+        getBoard(props.projectId),
+        listProjectTasks(props.projectId),
+      ]);
+      if (!alive) return;
+      board.value = freshBoard;
+      tasks.value = freshTasks;
     } catch {
       // A closed server or a restart: the next tick retries.
     }
   }, 5000);
 });
-onUnmounted(() => clearInterval(boardTimer));
+onUnmounted(() => {
+  alive = false;
+  clearInterval(boardTimer);
+});
 
 function roomUpdated(r: Room) {
   if (project.value) project.value = { ...project.value, room: r };
@@ -150,14 +174,24 @@ async function toggleAuto(e: Event) {
   }
 }
 
-function openNewCard() {
+function openNewCard(columnId?: number) {
   const b = board.value;
-  const col = b?.columns.find((c) => c.work) ?? b?.columns[0];
+  const col = b?.columns.find((c) => c.id === columnId) ??
+    b?.columns.find((c) => c.work) ?? b?.columns[0];
   Object.assign(draft, {
     title: '', description: '', columnId: col ? String(col.id) : '',
     assignee: members.value[0]?.id ?? '', saving: false, error: '',
   });
   newCardDialog.value?.open();
+}
+
+function openNeed() {
+  if (firstNeed.value) cardId.value = firstNeed.value.id;
+}
+
+function openChat() {
+  chatOpened.value = true;
+  view.value = 'chat';
 }
 
 async function saveNewCard() {
@@ -205,6 +239,7 @@ async function removeProject() {
   <section
     v-if="project"
     class="project-screen"
+    :class="{ 'view-chat': view === 'chat' }"
   >
     <div class="project-main">
       <header class="project-head">
@@ -212,7 +247,7 @@ async function removeProject() {
           variant="ghost"
           @click="emit('back')"
         >
-          <AppIcon name="arrowRight" /> Projects
+          <AppIcon name="arrowLeft" /> Projects
         </AppButton>
         <h1
           v-if="view === 'board'"
@@ -226,8 +261,10 @@ async function removeProject() {
           aria-label="Project views"
         >
           <button
+            id="project-board-tab"
             type="button"
             role="tab"
+            aria-controls="project-board-panel"
             :aria-selected="view === 'board'"
             :class="{ on: view === 'board' }"
             @click="view = 'board'"
@@ -235,23 +272,30 @@ async function removeProject() {
             Board
           </button>
           <button
+            id="project-chat-tab"
             type="button"
             role="tab"
+            aria-controls="project-chat-panel"
             :aria-selected="view === 'chat'"
             :class="{ on: view === 'chat' }"
-            @click="view = 'chat'"
+            @click="openChat"
           >
             Chat
           </button>
         </div>
         <span
-          v-if="board && board.needsYou > 0"
-          class="needs"
+          class="sr-only"
           aria-live="polite"
-          :title="`${board.needsYou} cards need you: a gate, a stall or an approval.`"
+        >{{ board?.needsYou ? `${board.needsYou} ${board.needsYou === 1 ? 'card needs' : 'cards need'} you` : '' }}</span>
+        <button
+          v-if="board && board.needsYou > 0"
+          type="button"
+          class="needs"
+          :title="`${board.needsYou} ${board.needsYou === 1 ? 'card needs' : 'cards need'} you: a gate, a stall or an approval. Open the first.`"
+          @click="openNeed"
         >
           Needs you: {{ board.needsYou }}
-        </span>
+        </button>
         <span class="head-space" />
         <template v-if="view === 'board'">
           <AppButton @click="workflow?.open()">
@@ -259,33 +303,48 @@ async function removeProject() {
           </AppButton>
           <AppButton
             variant="primary"
-            @click="openNewCard"
+            @click="openNewCard()"
           >
             <AppIcon name="plus" /> New card
           </AppButton>
         </template>
       </header>
 
-      <BoardView
-        v-if="view === 'board' && board"
-        :board="board"
-        :chars="chars"
-        @open-card="cardId = $event"
-        @new-card="openNewCard"
-      />
-      <p
-        v-else-if="view === 'board' && !ready"
-        class="muted pad"
-      >
-        Loading the board…
-      </p>
       <div
-        v-else-if="view === 'chat'"
+        v-show="view === 'board'"
+        id="project-board-panel"
+        class="project-board"
+        role="tabpanel"
+        aria-labelledby="project-board-tab"
+        :aria-hidden="view !== 'board'"
+      >
+        <BoardView
+          v-if="board"
+          :board="board"
+          :chars="chars"
+          @open-card="cardId = $event"
+          @new-card="openNewCard"
+        />
+        <p
+          v-else-if="!ready"
+          class="muted pad"
+        >
+          Loading the board…
+        </p>
+      </div>
+      <div
+        v-show="view === 'chat'"
+        id="project-chat-panel"
         class="project-chat"
+        role="tabpanel"
+        aria-labelledby="project-chat-tab"
+        :aria-hidden="view !== 'chat'"
       >
         <RoomScreen
+          v-if="chatOpened"
           :room="project.room"
           :chars="chars"
+          :shown="view === 'chat'"
           @updated="roomUpdated"
           @pick="emit('pick', $event)"
         />
@@ -466,6 +525,7 @@ async function removeProject() {
         <p
           v-if="draft.error"
           class="hint error"
+          role="alert"
         >
           {{ draft.error }}
         </p>
@@ -481,6 +541,23 @@ async function removeProject() {
       </form>
     </AppDialog>
   </section>
+  <section
+    v-else-if="loadError"
+    class="page-screen load-screen"
+  >
+    <p
+      class="hint error"
+      role="alert"
+    >
+      {{ loadError }}
+    </p>
+    <AppButton
+      variant="primary"
+      @click="load"
+    >
+      Retry
+    </AppButton>
+  </section>
 </template>
 
 <style scoped>
@@ -494,10 +571,13 @@ async function removeProject() {
 .tabs { @apply flex gap-0.5 p-0.5 rounded-md border border-line; }
 .tabs button { @apply px-2.5 py-1 border-0 rounded bg-transparent text-muted text-[12.5px] cursor-pointer; }
 .tabs button.on { @apply bg-raised text-text; }
-.needs { @apply px-2 py-0.5 rounded-full border border-warn text-warn text-[11.5px]; }
+.needs { @apply px-2 py-0.5 rounded-full border border-warn bg-transparent text-warn text-[11.5px] cursor-pointer; }
+.needs:hover { @apply bg-warn/10; }
+.project-board { @apply flex-1 flex flex-col min-w-0 min-h-0; }
 .project-chat { @apply flex-1 flex flex-col min-w-0 min-h-0; }
 .project-chat :deep(.chat-screen) { @apply flex-1 min-h-0; }
 .pad { @apply p-4; }
+.load-screen { @apply items-start gap-3 p-4; }
 .project-side { @apply flex flex-col gap-3 w-80 shrink-0 p-3 overflow-y-auto border-l border-line bg-surface; }
 .project-side .section-title { @apply m-0; }
 .side-members { @apply flex flex-col gap-1 m-0 p-0 list-none; }
@@ -512,4 +592,10 @@ async function removeProject() {
 .tag { @apply px-1.5 rounded-full border border-line text-muted text-[11px]; }
 .tag.live { @apply border-accent text-accent; }
 .grid2 { @apply grid grid-cols-2 gap-2; }
+@media (max-width: 900px) {
+  .project-screen { @apply flex-col; }
+  .project-side { @apply w-full max-h-72 border-l-0 border-t; }
+  .project-screen.view-chat .project-side { @apply hidden; }
+  .project-head { @apply gap-1.5; }
+}
 </style>

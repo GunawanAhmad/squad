@@ -50,6 +50,25 @@ func (s *Store) CreateCardRun(ctx context.Context, cardID int64, characterID str
 	return run, nil
 }
 
+// RunningCardRuns lists every run still marked running, oldest first. It is
+// how a restart finds the runs whose goroutine died with the old process.
+func (s *Store) RunningCardRuns(ctx context.Context) ([]CardRun, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+cardRunCols+` FROM card_runs WHERE status = 'running' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CardRun
+	for rows.Next() {
+		r, err := scanCardRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // GetCardRun is one run.
 func (s *Store) GetCardRun(ctx context.Context, id int64) (CardRun, error) {
 	return scanCardRun(s.pool.QueryRow(ctx, `SELECT `+cardRunCols+` FROM card_runs WHERE id = $1`, id))

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -260,20 +261,25 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 
 	stream := newStream(w)
 	err := s.runner.RoomTurn(r.Context(), roomReq, stream.event)
+	// Cards the model created are committed even if the turn was cut off or a
+	// later model call failed. Start the board work on a context that does not
+	// die with the browser; a card must not sit idle because the user switched
+	// to Board while the chat was still replying.
+	if project != nil {
+		after := context.WithoutCancel(r.Context())
+		s.startNewTasks(after, *project, chars)
+		if s.board != nil {
+			if err := s.board.ReconcileProject(after, project.ID); err != nil {
+				log.Printf("project %d: board: %v", project.ID, err)
+			}
+		}
+	}
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("room %s: %v", room.ID, err)
 			stream.send(runner.Event{Type: "error", Message: err.Error()})
 		}
 		return
-	}
-	if project != nil {
-		s.startNewTasks(r.Context(), *project, chars)
-		if s.board != nil {
-			if err := s.board.ReconcileProject(r.Context(), project.ID); err != nil {
-				log.Printf("project %d: board: %v", project.ID, err)
-			}
-		}
 	}
 	stream.send(map[string]any{"type": "done"})
 }

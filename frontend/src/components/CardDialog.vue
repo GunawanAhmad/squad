@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import {
-  deleteCard, getCard, getCardRun, updateCard,
+  deleteCard, getCard, retryCard, updateCard,
   type BoardColumn, type CardDetail, type CardEvent,
 } from '../board';
 import { api } from '../api';
@@ -20,95 +20,229 @@ const emit = defineEmits<{ close: []; changed: []; openTask: [id: number]; openR
 const dialog = ref<InstanceType<typeof AppDialog>>();
 const card = ref<CardDetail | null>(null);
 const draft = reactive({ title: '', description: '', columnId: '', assignee: '' });
+// baseline is the last state the server confirmed. Saving sends only fields
+// the user actually changed: a card that moved while this dialog was open must
+// not be moved back by a stale column/assignee.
+const baseline = reactive({ title: '', description: '', columnId: '', assignee: '' });
 const saving = ref(false);
 const error = ref('');
+const loadError = ref('');
 const activity = ref('');
-let live = 0;
+let pollTimer = 0;
+let version = 0;
+let mutating = false;
+let mounted = false;
 
 const columnOptions = computed(() => props.columns.map((c) => ({ value: String(c.id), label: c.name })));
 const memberOptions = computed(() => props.members.map((c) => ({ value: c.id, label: c.name })));
 const columnName = computed(() => (id: number | null) => props.columns.find((c) => c.id === id)?.name ?? 'another column');
+const replyTaskId = computed(() => {
+  const c = card.value;
+  if (!c || c.state !== 'working' || !c.latestTaskOpen || c.latestTaskRunning) return 0;
+  return c.latestTaskId;
+});
+const nextColumn = computed(() => {
+  const c = card.value;
+  if (!c || c.state !== 'idle') return null;
+  const at = props.columns.findIndex((x) => x.id === c.columnId);
+  if (at < 0 || !props.columns[at]?.gate) return null;
+  return props.columns[at + 1] ?? null;
+});
 
 onMounted(async () => {
+  mounted = true;
   dialog.value?.open();
-  try {
-    await load();
-  } catch (err) {
-    errorToast(err);
-  }
+  await load();
 });
-onUnmounted(() => clearTimeout(live));
+onUnmounted(() => {
+  mounted = false;
+  clearTimeout(pollTimer);
+});
 
 async function load() {
-  const got = await getCard(props.cardId);
+  loadError.value = '';
+  try {
+    const got = await getCard(props.cardId);
+    applyCard(got, false);
+    schedulePoll();
+  } catch (err) {
+    loadError.value = (err as Error).message || 'Could not load the card.';
+    errorToast(err);
+  }
+}
+
+function applyCard(got: CardDetail, preserveDraft: boolean) {
+  const old = { ...baseline };
   card.value = got;
-  Object.assign(draft, {
+  Object.assign(baseline, {
     title: got.title,
     description: got.description,
     columnId: String(got.columnId),
     assignee: got.assignee,
   });
-  followRun();
+  if (!preserveDraft) {
+    Object.assign(draft, baseline);
+    return;
+  }
+  // Keep what the user typed; refresh fields they had not touched.
+  if (draft.title === old.title) draft.title = got.title;
+  if (draft.description === old.description) draft.description = got.description;
+  if (draft.columnId === old.columnId) draft.columnId = String(got.columnId);
+  if (draft.assignee === old.assignee) draft.assignee = got.assignee;
 }
 
-// followRun shows the newest line of a running card run. It stops on its own
-// when the run ends or the dialog closes.
-function followRun() {
-  clearTimeout(live);
-  const run = card.value?.latestRun;
-  if (!run || run.status !== 'running') return;
-  live = window.setTimeout(async () => {
-    try {
+// One poll loop for the whole dialog: coder cards, card runs and hand-offs all
+// change behind it. A mutation (Save/Move/Retry) bumps version and pauses the
+// loop, so an older in-flight response cannot overwrite the new state.
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (!mounted) return;
+  pollTimer = window.setTimeout(poll, 2000);
+}
+
+async function poll() {
+  if (!mounted) return;
+  if (mutating) {
+    schedulePoll();
+    return;
+  }
+  const at = version;
+  try {
+    const fresh = await getCard(props.cardId);
+    if (!mounted || mutating || at !== version) return;
+    applyCard(fresh, true);
+    const run = fresh.latestRun;
+    if (run?.status === 'running') {
       const res = await api<{ messages: StoredMessage[] }>(`/api/conversations/${encodeURIComponent(run.conversationId)}/messages?limit=200`);
+      if (!mounted || mutating || at !== version) return;
       const newest = [...res.messages].reverse().find((m) => (m.role === 'assistant' || m.role === 'tool') && m.content);
-      if (newest) activity.value = newest.content;
-      const fresh = await getCardRun(run.id);
-      if (card.value?.id === fresh.card.id) {
-        card.value = fresh.card;
-        if (fresh.card.latestRun?.status !== 'running') {
-          draft.columnId = String(fresh.card.columnId);
-          draft.assignee = fresh.card.assignee;
-        }
-      }
-    } catch {
-      // The next tick retries; a stopped server should not break the card.
+      activity.value = newest?.content ?? '';
     }
-    followRun();
-  }, 2000);
+  } catch {
+    // The next tick retries; a stopped server should not break the card.
+  } finally {
+    schedulePoll();
+  }
 }
 
 function close() {
   emit('close');
 }
 
+function textPatch(): { title?: string; description?: string } {
+  const patch: { title?: string; description?: string } = {};
+  const title = draft.title.trim();
+  if (title !== baseline.title) patch.title = title;
+  if (draft.description !== baseline.description) patch.description = draft.description;
+  return patch;
+}
+
+function hasTitle(): boolean {
+  if (draft.title.trim()) return true;
+  error.value = 'Give the card a title.';
+  return false;
+}
+
+function reportState(saved: CardDetail, action: string) {
+  if (saved.state === 'stalled') {
+    errorToast(saved.stateReason || `${action}, but the card stalled again.`);
+  } else if (saved.state === 'working') {
+    toast(`${action}.`);
+  } else if (saved.state === 'queued') {
+    toast(saved.stateReason || `Card #${saved.id} is queued.`);
+  } else {
+    toast(`Card #${saved.id} is ready.`);
+  }
+}
+
 async function save() {
   if (saving.value || !card.value) return;
-  if (!draft.title.trim()) {
-    error.value = 'Give the card a title.';
+  if (!hasTitle()) return;
+  const patch: { title?: string; description?: string; columnId?: number; assignee?: string } = textPatch();
+  if (Number(draft.columnId) !== Number(baseline.columnId)) patch.columnId = Number(draft.columnId);
+  if (draft.assignee !== baseline.assignee) patch.assignee = draft.assignee;
+  if (!Object.keys(patch).length) {
+    toast('Nothing changed.');
     return;
   }
   saving.value = true;
+  mutating = true;
+  version++;
   error.value = '';
   try {
-    card.value = await updateCard(card.value.id, {
-      title: draft.title.trim(),
-      description: draft.description,
-      columnId: Number(draft.columnId),
-      assignee: draft.assignee,
-    });
-    Object.assign(draft, {
-      title: card.value.title,
-      description: card.value.description,
-      columnId: String(card.value.columnId),
-      assignee: card.value.assignee,
-    });
-    toast(`Card #${card.value.id} saved.`);
-    followRun();
+    const saved = await updateCard(card.value.id, patch);
+    applyCard(saved, false);
+    toast(`Card #${saved.id} saved.`);
     emit('changed');
   } catch (err) {
     error.value = (err as Error).message;
   } finally {
+    mutating = false;
     saving.value = false;
+    schedulePoll();
+  }
+}
+
+async function moveNext() {
+  const c = card.value;
+  const next = nextColumn.value;
+  if (!c || !next || saving.value) return;
+  if (!hasTitle()) return;
+  saving.value = true;
+  mutating = true;
+  version++;
+  error.value = '';
+  try {
+    // A note typed at the gate belongs to the next step; move and save together.
+    const patch: { title?: string; description?: string; columnId: number; assignee?: string } = {
+      ...textPatch(),
+      columnId: next.id,
+    };
+    if (draft.assignee !== baseline.assignee) patch.assignee = draft.assignee;
+    const saved = await updateCard(c.id, patch);
+    applyCard(saved, false);
+    reportState(saved, `Card #${saved.id} moved to ${next.name}`);
+    emit('changed');
+  } catch (err) {
+    error.value = (err as Error).message;
+  } finally {
+    mutating = false;
+    saving.value = false;
+    schedulePoll();
+  }
+}
+
+async function retry() {
+  const c = card.value;
+  if (!c || c.state !== 'stalled' || saving.value) return;
+  if (!hasTitle()) return;
+  // A changed assignee or column is a move, not a retry: use Save, which stops
+  // the old step and starts the new one.
+  if (draft.assignee !== baseline.assignee || Number(draft.columnId) !== Number(baseline.columnId)) {
+    await save();
+    return;
+  }
+  saving.value = true;
+  mutating = true;
+  version++;
+  error.value = '';
+  try {
+    // The worker must see edits made while the card was stalled.
+    const text = textPatch();
+    if (Object.keys(text).length) {
+      const updated = await updateCard(c.id, text);
+      applyCard(updated, true);
+    }
+    const saved = await retryCard(c.id);
+    applyCard(saved, false);
+    reportState(saved, `Card #${saved.id} is trying again`);
+    emit('changed');
+  } catch (err) {
+    error.value = (err as Error).message;
+  } finally {
+    mutating = false;
+    saving.value = false;
+    schedulePoll();
   }
 }
 
@@ -117,7 +251,7 @@ async function remove() {
   if (!c) return;
   const ok = await ask({
     title: `Delete card #${c.id}?`,
-    body: 'Its results and tasks stay in the record, but the card leaves the board.',
+    body: 'A running worker is stopped and its task closed. Its results and tasks stay in the record, but the card leaves the board.',
     confirm: 'Delete card',
     danger: true,
   });
@@ -137,7 +271,10 @@ function stateLabel(): string {
   if (!c) return '';
   if (c.needsApproval) return 'Needs your approval in the task';
   if (c.state === 'stalled') return c.stateReason || 'Waiting for you';
-  if (c.state === 'working') return 'Working';
+  if (c.state === 'working') {
+    if (c.latestTaskId && c.latestTaskOpen && !c.latestTaskRunning) return `Reply in task #${c.latestTaskId}`;
+    return c.latestTaskId ? `Working · task #${c.latestTaskId}` : 'Working';
+  }
   if (c.state === 'queued') return c.stateReason || 'Queued';
   const col = props.columns.find((x) => x.id === c.columnId);
   if (col?.gate) return 'Waits for you';
@@ -148,18 +285,23 @@ function actor(e: CardEvent): string {
   return e.actorName || e.actor || 'system';
 }
 
+function personName(id: string): string {
+  if (!id) return 'someone';
+  return props.chars.find((c) => c.id === id)?.name ?? id;
+}
+
 function eventText(e: CardEvent): string {
   switch (e.kind) {
     case 'created': return `created in ${columnName.value(e.toColumnId)}`;
     case 'moved': return `moved from ${columnName.value(e.fromColumnId)} to ${columnName.value(e.toColumnId)}`;
     case 'send_back': return `sent it back to ${columnName.value(e.toColumnId)}: ${e.note}`;
-    case 'assigned': return `assigned ${e.toAssignee || 'someone'}${e.fromAssignee ? ` (was ${e.fromAssignee})` : ''}`;
+    case 'assigned': return `assigned ${personName(e.toAssignee)}${e.fromAssignee ? ` (was ${personName(e.fromAssignee)})` : ''}`;
     case 'stalled': return e.note;
     case 'run_queued': return e.note || 'queued';
     case 'run_started': return `started${e.taskId ? ` task #${e.taskId}` : ' a run'}`;
-    case 'run_finished': return `finished${e.note ? `: ${e.note}` : ''}`;
+    case 'run_finished': return e.note.startsWith('stopped:') ? e.note : `finished${e.note ? `: ${e.note}` : ''}`;
     case 'deleted': return 'deleted the card';
-    default: return e.note || e.kind;
+    default: return e.note || e.kind.replaceAll('_', ' ');
   }
 }
 
@@ -182,7 +324,16 @@ function when(value: string): string {
     >
       <header class="card-head">
         <span class="card-number">#{{ card.id }}</span>
+        <button
+          v-if="replyTaskId"
+          type="button"
+          class="status alert link-status"
+          @click="emit('openTask', replyTaskId)"
+        >
+          {{ stateLabel() }}
+        </button>
         <span
+          v-else
           class="status"
           :class="{ alert: card.state === 'stalled' || card.needsApproval, live: card.state === 'working' }"
         >{{ stateLabel() }}</span>
@@ -233,9 +384,30 @@ function when(value: string): string {
       <p
         v-if="error"
         class="hint error"
+        role="alert"
       >
         {{ error }}
       </p>
+      <div
+        v-if="card.state === 'stalled' || nextColumn"
+        class="actions quick"
+      >
+        <AppButton
+          v-if="card.state === 'stalled'"
+          :disabled="saving"
+          @click="retry"
+        >
+          Retry
+        </AppButton>
+        <AppButton
+          v-if="nextColumn"
+          variant="primary"
+          :disabled="saving"
+          @click="moveNext"
+        >
+          Move to {{ nextColumn.name }}
+        </AppButton>
+      </div>
       <div class="actions">
         <span class="muted hint">Saving a new assignee or column stops a running worker; the new one starts.</span>
         <AppButton
@@ -369,12 +541,29 @@ function when(value: string): string {
             v-for="e in card.events"
             :key="e.id"
           >
-            <span class="event-kind">{{ e.kind }}</span>
+            <span class="event-kind">{{ e.kind.replaceAll('_', ' ') }}</span>
             <span class="event-text"><strong>{{ actor(e) }}</strong> {{ eventText(e) }}</span>
             <span class="muted event-time">{{ when(e.createdAt) }}</span>
           </li>
         </ol>
       </section>
+    </div>
+    <div
+      v-else-if="loadError"
+      class="stack"
+    >
+      <p
+        class="hint error"
+        role="alert"
+      >
+        {{ loadError }}
+      </p>
+      <AppButton
+        variant="primary"
+        @click="load"
+      >
+        Retry
+      </AppButton>
     </div>
     <p
       v-else
@@ -394,9 +583,11 @@ function when(value: string): string {
 .status { @apply px-2 py-0.5 rounded-full border border-line text-muted text-[11.5px]; }
 .status.live { @apply border-accent text-accent; }
 .status.alert { @apply border-danger text-danger; }
+.link-status { @apply bg-transparent cursor-pointer; }
 .card-delete { @apply ml-auto; }
 .grid { @apply grid grid-cols-1 sm:grid-cols-3 gap-2; }
-.actions { @apply flex items-center justify-between gap-2; }
+.actions { @apply flex flex-wrap items-center justify-between gap-2; }
+.quick { @apply justify-start; }
 .section-title { @apply m-0; }
 .result { @apply p-2 border border-line rounded-md bg-surface; }
 .result-head { @apply flex items-center justify-between gap-2 text-[12px]; }
@@ -418,4 +609,8 @@ function when(value: string): string {
 .event-text { @apply min-w-0; }
 .event-time { @apply col-start-2 text-[11px]; }
 .link { @apply p-0 border-0 bg-transparent text-accent underline cursor-pointer; }
+@media (max-width: 560px) {
+  .actions { @apply flex-col items-stretch; }
+  .card-head { @apply flex-wrap; }
+}
 </style>

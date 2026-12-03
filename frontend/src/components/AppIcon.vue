@@ -18,6 +18,7 @@ const PATHS = {
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   check: 'M5 13l4 4L19 7',
   arrowRight: 'M5 12h14M13 6l6 6-6 6',
+  arrowLeft: 'M19 12H5M11 18l-6-6 6-6',
   arrowDown: 'M12 5v14M6 13l6 6 6-6',
   calendar: 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4',
   retry: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',

@@ -254,4 +254,9 @@ async function remove(col: BoardColumn) {
 .gate.disabled { @apply opacity-60; }
 .remove { @apply justify-self-end; }
 .add { @apply flex items-end gap-2 pt-2 border-t border-line; }
+@media (max-width: 700px) {
+  .column { @apply grid-cols-1 items-stretch; }
+  .gate { @apply flex-row; }
+  .add { @apply flex-col items-stretch; }
+}
 </style>

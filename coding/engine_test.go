@@ -548,7 +548,7 @@ func TestFinishTaskClosesAgent(t *testing.T) {
 	}
 }
 
-func TestCardDiffUsesTheNewestFinishedTurn(t *testing.T) {
+func TestCardDiffCoversTheWholeTask(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	if err := r.db.EndCodeTask(ctx, r.task.ID, "closed", ""); err != nil {
@@ -578,9 +578,15 @@ func TestCardDiffUsesTheNewestFinishedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.task = task
+	calls := 0
 	r.next = func(AgentSetup) *fakeAgent {
 		return &fakeAgent{stream: func(context.Context, *fakeAgent, llm.Request) (llm.Response, error) {
-			if err := os.WriteFile(filepath.Join(r.project.Path, "hello.txt"), []byte("hello\n"), 0o644); err != nil {
+			calls++
+			name, body := "hello.txt", "hello\n"
+			if calls > 1 {
+				name, body = "bye.txt", "bye\n"
+			}
+			if err := os.WriteFile(filepath.Join(r.project.Path, name), []byte(body), 0o644); err != nil {
 				return llm.Response{}, err
 			}
 			return llm.Response{Text: "wrote it"}, nil
@@ -589,12 +595,17 @@ func TestCardDiffUsesTheNewestFinishedTurn(t *testing.T) {
 	if _, err := r.turn(ctx, "go"); err != nil {
 		t.Fatal(err)
 	}
+	// A second turn edits another file. The reviewer must see both, not only
+	// the newest turn.
+	if _, err := r.turn(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
 	diff, err := r.e.CardDiff(ctx, card.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(diff, "hello.txt") || !strings.Contains(diff, "+hello") {
-		t.Fatalf("diff: %q", diff)
+	if !strings.Contains(diff, "hello.txt") || !strings.Contains(diff, "bye.txt") {
+		t.Fatalf("the card diff lost an earlier turn: %q", diff)
 	}
 }
 

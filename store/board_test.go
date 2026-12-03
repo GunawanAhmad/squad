@@ -210,6 +210,46 @@ func TestColumnCRUD(t *testing.T) {
 	}
 }
 
+func TestDeleteColumnWithHistory(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	p := boardProject(t, db, "Shop", "/tmp/x", "dev")
+	review, err := db.CreateBoardColumn(ctx, p.ID, "Review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := cardIn(t, db, p, "To do", "dev", "Pass through review")
+	if _, err := db.MoveCard(ctx, card.ID, review.ID, "me", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MoveCard(ctx, card.ID, columnNamed(t, db, p.ID, "Done").ID, "me", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The card has left the column, but card_events still reference it. A hard
+	// delete would violate that foreign key; the column must leave softly.
+	if err := db.DeleteBoardColumn(ctx, review.ID); err != nil {
+		t.Fatalf("delete a column with history: %v", err)
+	}
+	for _, c := range boardColumns(t, db, p.ID) {
+		if c.ID == review.ID {
+			t.Fatalf("deleted column is still on the board: %+v", c)
+		}
+	}
+	events, err := db.CardEvents(ctx, card.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawReview bool
+	for _, e := range events {
+		if (e.FromColumnID != nil && *e.FromColumnID == review.ID) || (e.ToColumnID != nil && *e.ToColumnID == review.ID) {
+			sawReview = true
+		}
+	}
+	if !sawReview {
+		t.Fatalf("the column history vanished: %+v", events)
+	}
+}
+
 func TestResultsStayInOrder(t *testing.T) {
 	db := storetest.New(t)
 	ctx := context.Background()
@@ -442,5 +482,76 @@ func TestGateAtAnEdgeIsCleared(t *testing.T) {
 	}
 	if got[2].Gate {
 		t.Fatalf("a moved gate kept its flag: %+v", got[2])
+	}
+}
+
+func TestReorderCannotMoveACardFilledEdge(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	p := boardProject(t, db, "Shop", "", "dev")
+	cols := boardColumns(t, db, p.ID)
+	card := cardIn(t, db, p, "Done", "dev", "Finished")
+	// Done is the last column. Moving it inward would turn it into a work
+	// column and start the finished card.
+	ids := []int64{cols[0].ID, cols[3].ID, cols[1].ID, cols[2].ID}
+	if _, err := db.ReorderBoardColumns(ctx, p.ID, ids); !errors.Is(err, store.ErrEdgeColumnNotEmpty) {
+		t.Fatalf("moving Done inward: %v (want ErrEdgeColumnNotEmpty)", err)
+	}
+	if got, _ := db.GetCard(ctx, card.ID); got.ColumnID != cols[3].ID {
+		t.Fatalf("the reorder moved the card: %+v", got)
+	}
+	// The intake is protected the same way.
+	first := cardIn(t, db, p, "To do", "dev", "Not started")
+	ids = []int64{cols[1].ID, cols[0].ID, cols[2].ID, cols[3].ID}
+	if _, err := db.ReorderBoardColumns(ctx, p.ID, ids); !errors.Is(err, store.ErrEdgeColumnNotEmpty) {
+		t.Fatalf("moving To do inward: %v (want ErrEdgeColumnNotEmpty)", err)
+	}
+	if got, _ := db.GetCard(ctx, first.ID); got.ColumnID != cols[0].ID {
+		t.Fatalf("the reorder moved the intake card: %+v", got)
+	}
+	// A non-empty incoming edge is refused too: moving Review into Done's
+	// last slot would stop its work and make the move one-way.
+	oneWay := boardProject(t, db, "One way", "", "dev")
+	if _, err := db.CreateBoardColumn(ctx, oneWay.ID, "Review"); err != nil {
+		t.Fatal(err)
+	}
+	reviewCard := cardIn(t, db, oneWay, "Review", "dev", "Reviewing")
+	ocs := boardColumns(t, db, oneWay.ID)
+	ids = []int64{ocs[0].ID, ocs[1].ID, ocs[2].ID, ocs[4].ID, ocs[3].ID}
+	if _, err := db.ReorderBoardColumns(ctx, oneWay.ID, ids); !errors.Is(err, store.ErrEdgeColumnNotEmpty) {
+		t.Fatalf("moving Review into the last slot: %v (want ErrEdgeColumnNotEmpty)", err)
+	}
+	if got, _ := db.GetCard(ctx, reviewCard.ID); got.ColumnID != ocs[3].ID {
+		t.Fatalf("the one-way reorder moved the card: %+v", got)
+	}
+	// Empty edges may still move.
+	other := boardProject(t, db, "Empty", "", "dev")
+	ocs = boardColumns(t, db, other.ID)
+	ids = []int64{ocs[1].ID, ocs[0].ID, ocs[2].ID, ocs[3].ID}
+	if _, err := db.ReorderBoardColumns(ctx, other.ID, ids); err != nil {
+		t.Fatalf("moving empty edges: %v", err)
+	}
+}
+
+func TestRetryStalledCardIsConditional(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	p := boardProject(t, db, "Shop", "", "dev")
+	card := cardIn(t, db, p, "Doing", "dev", "Retry me")
+	if _, ok, err := db.ClaimCard(ctx, card.ID, nil); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if _, ok, err := db.RetryStalledCard(ctx, card.ID); err != nil || ok {
+		t.Fatalf("a working card was retried: %v %v", ok, err)
+	}
+	if _, _, err := db.StallCard(ctx, card.ID, "failed", "run_failed", "system"); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := db.RetryStalledCard(ctx, card.ID)
+	if err != nil || !ok || got.State != "idle" || got.StallCode != "" {
+		t.Fatalf("stalled retry: %+v %v %v", got, ok, err)
+	}
+	if _, ok, err := db.RetryStalledCard(ctx, card.ID); err != nil || ok {
+		t.Fatalf("a second retry acted on an idle card: %v %v", ok, err)
 	}
 }

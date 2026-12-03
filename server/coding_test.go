@@ -30,6 +30,7 @@ type fakeCoder struct {
 	roles   []string
 	lastAt  time.Time
 	running bool
+	err     error
 	began   chan struct{} // one value per Turn
 	onTurn  func(ctx context.Context, task store.CodeTask)
 	// hold, when set, makes Turn wait for it after its first event; the
@@ -75,7 +76,10 @@ func (f *fakeCoder) Turn(ctx context.Context, task store.CodeTask, _ runner.Char
 		f.ended <- ctx.Err()
 	}
 	emit(runner.Event{Type: "task", Data: json.RawMessage(`{"kind":"turn_done"}`)})
-	return runner.Result{}, nil
+	f.mu.Lock()
+	err := f.err
+	f.mu.Unlock()
+	return runner.Result{}, err
 }
 
 // projectServer is a real store (start_task writes there) with the coding
@@ -99,8 +103,8 @@ func projectServer(t *testing.T, coder Coder, steps ...llm.FakeStep) (*Server, *
 	chars := character.NewRoster([]character.Character{
 		{ID: "dev", Name: "Dev", Persona: "You are Dev.", Model: "fake-model", Coding: true,
 			Tools: []string{"start_task", "finish_task"}},
-		{ID: "ria", Name: "Ria", Persona: "You are Ria.", Model: "fake-model", Tools: []string{"remember"}},
-		{ID: "sam", Name: "Sam", Persona: "You are Sam.", Model: "fake-model", Tools: []string{"remember"}},
+		{ID: "ria", Name: "Ria", Persona: "You are Ria.", Model: "fake-model", Tools: []string{"remember", "recall"}},
+		{ID: "sam", Name: "Sam", Persona: "You are Sam.", Model: "fake-model", Tools: []string{"remember", "recall"}},
 	}, reg)
 	s := &Server{
 		roster: chars, db: db, records: db, runner: turns, memoryDir: t.TempDir(),

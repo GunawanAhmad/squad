@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { getNeeds } from '../board';
 import { codingStatus, type CodingStatus } from '../coding';
 import { createProject, listProjects, type Project } from '../projects';
 import { discretionBand } from '../labels';
@@ -18,6 +19,9 @@ const emit = defineEmits<{ open: [Project] }>();
 const projects = ref<Project[]>([]);
 const loaded = ref(false);
 const status = ref<CodingStatus | null>(null);
+const needs = ref<Record<number, number>>({});
+const loadError = ref('');
+let needsTimer = 0;
 const dialog = ref<InstanceType<typeof AppDialog>>();
 const draft = reactive({ path: '', name: '', members: [] as string[], saving: false, error: '' });
 
@@ -35,16 +39,42 @@ function membersOf(p: Project): Character[] {
   return p.room.members.map((id) => props.chars.find((c) => c.id === id)).filter((c): c is Character => !!c);
 }
 
-onMounted(async () => {
+function needsFor(id: number): number {
+  return needs.value[id] ?? 0;
+}
+
+async function refreshNeeds() {
+  try {
+    const n = await getNeeds();
+    needs.value = Object.fromEntries(n.projects.map((p) => [p.id, p.needsYou]));
+  } catch {
+    // The badge is a hint; the project list stays usable.
+  }
+}
+
+async function loadProjects() {
+  loadError.value = '';
   try {
     projects.value = await listProjects();
-    status.value = await codingStatus();
+    await refreshNeeds();
   } catch (err) {
+    loadError.value = (err as Error).message || 'Could not load projects.';
     errorToast(err);
   } finally {
     loaded.value = true;
   }
+}
+
+onMounted(async () => {
+  needsTimer = window.setInterval(() => void refreshNeeds(), 10_000);
+  await loadProjects();
+  try {
+    status.value = await codingStatus();
+  } catch {
+    // The coding status banner is a hint; the projects still work without it.
+  }
 });
+onUnmounted(() => clearInterval(needsTimer));
 
 function startAdd() {
   Object.assign(draft, { path: '', name: '', members: [], saving: false, error: '' });
@@ -100,8 +130,23 @@ async function save() {
       <span>Coding isn't signed in. For coders on OpenCode, run <code>{{ status.opencode.signIn }}</code>; for coders on Claude, run <code>{{ status.claude.signIn }}</code></span>
     </div>
     <div class="page-body">
+      <div
+        v-if="loadError"
+        class="stack"
+        role="alert"
+      >
+        <p class="hint error">
+          {{ loadError }}
+        </p>
+        <AppButton
+          variant="primary"
+          @click="loadProjects"
+        >
+          Retry
+        </AppButton>
+      </div>
       <p
-        v-if="loaded && !projects.length"
+        v-else-if="loaded && !projects.length"
         class="muted"
       >
         No projects yet. Create one to give your characters a place to work.
@@ -139,6 +184,10 @@ async function save() {
               class="muted project-path"
             >No folder</span>
             <span class="project-members">{{ membersOf(p).map((m) => m.name).join(' · ') || 'No members' }}</span>
+            <span
+              v-if="needsFor(p.id)"
+              class="needs"
+            >Needs you: {{ needsFor(p.id) }}</span>
           </button>
           <AppButton @click="emit('open', p)">
             Open
@@ -230,4 +279,5 @@ async function save() {
 .project-path { @apply max-w-full truncate text-muted text-[12.5px]; }
 .project-members { @apply text-muted text-[12.5px]; }
 .tag { @apply px-1.5 rounded-full border border-line text-muted text-[11px] font-normal; }
+.needs { @apply px-1.5 py-0.5 rounded-full border border-warn text-warn text-[11px]; }
 </style>

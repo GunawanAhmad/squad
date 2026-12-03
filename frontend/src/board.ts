@@ -40,6 +40,8 @@ export interface BoardCard {
   needsApproval: boolean;
   latestResult: CardResult | null;
   latestTaskId: number;
+  latestTaskOpen: boolean;
+  latestTaskRunning: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -113,6 +115,9 @@ export const updateCard = (id: number, patch: { title?: string; description?: st
   api<CardDetail>(`/api/cards/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
 
 export const deleteCard = (id: number) => api<void>(`/api/cards/${id}`, { method: 'DELETE' });
+
+export const retryCard = (id: number) =>
+  api<CardDetail>(`/api/cards/${id}/retry`, { method: 'POST' });
 
 export const createColumn = (projectId: number, name: string) =>
   api<BoardColumn>(`/api/projects/${projectId}/columns`, { method: 'POST', body: JSON.stringify({ name }) });

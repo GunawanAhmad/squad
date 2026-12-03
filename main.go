@@ -201,6 +201,12 @@ func main() {
 			log.Printf("board: task %d ended: %v", task.ID, err)
 		}
 	}
+	if err := boardEngine.RecoverRuns(context.Background()); err != nil {
+		log.Printf("board: recovering card runs: %v", err)
+	}
+	if err := boardEngine.RecoverWorking(context.Background()); err != nil {
+		log.Printf("board: recovering working cards: %v", err)
+	}
 	go func() {
 		if err := boardEngine.Reconcile(context.Background()); err != nil {
 			log.Printf("board: startup reconcile: %v", err)
@@ -210,7 +216,8 @@ func main() {
 	(&coding.API{Store: db, Engine: codingEngine, Status: launcher.Status}).Routes(mux)
 	(&projects.API{
 		Store: db, Roster: chars, Tasks: codingEngine, Board: boardEngine,
-		Home: userHome, AgentHome: home,
+		TaskRunning: func(id int64) bool { _, running := codingEngine.Running(id); return running },
+		Home:        userHome, AgentHome: home,
 	}).Routes(mux)
 	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 

@@ -183,7 +183,7 @@ async function stop() {
           variant="ghost"
           @click="task && emit('project', task.projectId)"
         >
-          <AppIcon name="arrowRight" /> Project
+          <AppIcon name="arrowLeft" /> Project
         </AppButton>
         <span class="head-avatar"><CharacterPortrait
           :character="coder"

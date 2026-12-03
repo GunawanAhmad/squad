@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"squad/board"
 	"squad/character"
@@ -37,19 +38,21 @@ type cardResult struct {
 }
 
 type boardCard struct {
-	ID            int64       `json:"id"`
-	ProjectID     int64       `json:"projectId"`
-	ColumnID      int64       `json:"columnId"`
-	Title         string      `json:"title"`
-	Description   string      `json:"description"`
-	Assignee      string      `json:"assignee"`
-	AssigneeName  string      `json:"assigneeName"`
-	State         string      `json:"state"`
-	StateReason   string      `json:"stateReason"`
-	StallCode     string      `json:"stallCode"`
-	NeedsApproval bool        `json:"needsApproval"`
-	LatestResult  *cardResult `json:"latestResult"`
-	LatestTaskID  int64       `json:"latestTaskId"`
+	ID                int64       `json:"id"`
+	ProjectID         int64       `json:"projectId"`
+	ColumnID          int64       `json:"columnId"`
+	Title             string      `json:"title"`
+	Description       string      `json:"description"`
+	Assignee          string      `json:"assignee"`
+	AssigneeName      string      `json:"assigneeName"`
+	State             string      `json:"state"`
+	StateReason       string      `json:"stateReason"`
+	StallCode         string      `json:"stallCode"`
+	NeedsApproval     bool        `json:"needsApproval"`
+	LatestResult      *cardResult `json:"latestResult"`
+	LatestTaskID      int64       `json:"latestTaskId"`
+	LatestTaskOpen    bool        `json:"latestTaskOpen"`
+	LatestTaskRunning bool        `json:"latestTaskRunning"`
 }
 
 type boardResponse struct {
@@ -409,5 +412,143 @@ func TestNeedsEndpoint(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, map[int64]int{one.ID: 1, two.ID: 1}) {
 		t.Fatalf("per project: %+v", got)
+	}
+}
+
+func TestDeletingProjectStopsItsRuns(t *testing.T) {
+	_, db, h := boardRig(t)
+	ctx := context.Background()
+	p := makeProject(t, h, `{"name":"Research","members":["ria"]}`)
+	b := readBoard(t, h, p.ID)
+	w := call(t, h, "POST", fmt.Sprintf("/api/projects/%d/cards", p.ID),
+		fmt.Sprintf(`{"title":"Running","columnId":%d,"assignee":"ria"}`, findColumn(t, b, "Doing").ID))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create card: %d %s", w.Code, w.Body)
+	}
+	var made cardDetail
+	_ = json.Unmarshal(w.Body.Bytes(), &made)
+	run, err := db.CreateCardRun(ctx, made.ID, "ria")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := call(t, h, "DELETE", fmt.Sprintf("/api/projects/%d", p.ID), ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete project: %d %s", w.Code, w.Body)
+	}
+	got, err := db.GetCardRun(ctx, run.ID)
+	if err != nil || got.Status != "stopped" {
+		t.Fatalf("card run after delete: %+v, %v", got, err)
+	}
+	if _, err := db.GetProject(ctx, p.ID); err == nil {
+		t.Fatal("the project was not deleted")
+	}
+}
+
+func TestRemovingMemberStopsTheirRun(t *testing.T) {
+	_, db, h := boardRig(t)
+	ctx := context.Background()
+	p := makeProject(t, h, `{"name":"Research","members":["dev","ria"]}`)
+	b := readBoard(t, h, p.ID)
+	w := call(t, h, "POST", fmt.Sprintf("/api/projects/%d/cards", p.ID),
+		fmt.Sprintf(`{"title":"Ria's step","columnId":%d,"assignee":"ria"}`, findColumn(t, b, "Doing").ID))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create card: %d %s", w.Code, w.Body)
+	}
+	var made cardDetail
+	_ = json.Unmarshal(w.Body.Bytes(), &made)
+	run, err := db.CreateCardRun(ctx, made.ID, "ria")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := call(t, h, "DELETE", fmt.Sprintf("/api/projects/%d/members/ria", p.ID), ""); w.Code != http.StatusOK {
+		t.Fatalf("remove member: %d %s", w.Code, w.Body)
+	}
+	got, err := db.GetCardRun(ctx, run.ID)
+	if err != nil || got.Status != "stopped" {
+		t.Fatalf("card run after remove: %+v, %v", got, err)
+	}
+	card, err := db.GetCard(ctx, made.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.State != "stalled" || card.StallCode != "not_member" {
+		t.Fatalf("card after removing its assignee: %+v", card)
+	}
+}
+
+func TestRetryCardStartsItAgain(t *testing.T) {
+	a, _, h := boardRig(t)
+	p := makeProject(t, h, `{"name":"Research","members":["ria"]}`)
+	b := readBoard(t, h, p.ID)
+	w := call(t, h, "POST", fmt.Sprintf("/api/projects/%d/cards", p.ID),
+		fmt.Sprintf(`{"title":"Try again","columnId":%d,"assignee":"ria"}`, findColumn(t, b, "Doing").ID))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create card: %d %s", w.Code, w.Body)
+	}
+	var made cardDetail
+	_ = json.Unmarshal(w.Body.Bytes(), &made)
+	if made.State != "stalled" {
+		t.Fatalf("without a worker the card should stall: %+v", made)
+	}
+	a.Board.RunCard = func(ctx context.Context, card store.Card, _ store.CardRun, _ character.Character, _ string) error {
+		return a.Board.FinishCard(ctx, card.ID, "ria", "it worked this time")
+	}
+	w = call(t, h, "POST", fmt.Sprintf("/api/cards/%d/retry", made.ID), "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("retry: %d %s", w.Code, w.Body)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := readCard(t, h, made.ID)
+		if got.State == "idle" && got.ColumnID == findColumn(t, readBoard(t, h, p.ID), "Sign off").ID {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retried card never finished: %+v", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestReorderCannotMakeAnEdgeWorkable(t *testing.T) {
+	_, _, h := boardRig(t)
+	p := makeProject(t, h, `{"name":"Shop","members":["dev"]}`)
+	b := readBoard(t, h, p.ID)
+	done := findColumn(t, b, "Done")
+	w := call(t, h, "POST", fmt.Sprintf("/api/projects/%d/cards", p.ID),
+		fmt.Sprintf(`{"title":"Finished","columnId":%d,"assignee":"dev"}`, done.ID))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	ids := make([]int64, 0, len(b.Columns))
+	for _, c := range b.Columns {
+		ids = append(ids, c.ID)
+	}
+	// Swap Done one place left; the first column stays the first, so the
+	// store's guard is about the last column moving inward.
+	ids[3], ids[2] = ids[2], ids[3]
+	body, _ := json.Marshal(map[string]any{"ids": ids})
+	if w := call(t, h, "POST", fmt.Sprintf("/api/projects/%d/columns/order", p.ID), string(body)); w.Code != http.StatusConflict {
+		t.Fatalf("moving Done inward: %d %s", w.Code, w.Body)
+	}
+	if got := findColumn(t, readBoard(t, h, p.ID), "Done"); got.Position != len(b.Columns)-1 {
+		t.Fatalf("Done moved anyway: %+v", got)
+	}
+}
+
+func TestCardDetailReportsAnOpenWaitingTask(t *testing.T) {
+	a, _, h := boardRig(t)
+	mkdir(t, filepath.Join(a.Home, "shop"))
+	p := makeProject(t, h, `{"name":"Shop","path":"~/shop","members":["dev"]}`)
+	b := readBoard(t, h, p.ID)
+	w := call(t, h, "POST", fmt.Sprintf("/api/projects/%d/cards", p.ID),
+		fmt.Sprintf(`{"title":"Waiting","columnId":%d,"assignee":"dev"}`, findColumn(t, b, "Doing").ID))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var made cardDetail
+	_ = json.Unmarshal(w.Body.Bytes(), &made)
+	got := readCard(t, h, made.ID)
+	if !got.LatestTaskOpen || got.LatestTaskRunning {
+		t.Fatalf("open task flags: %+v", got)
 	}
 }

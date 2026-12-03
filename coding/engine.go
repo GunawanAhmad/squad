@@ -605,8 +605,10 @@ func (e *Engine) turnShadow(ctx context.Context, turnID int64) (store.CodeTurn, 
 	return turn, task, shadow, err
 }
 
-// CardDiff is the newest finished coding turn of the newest task the card ran;
-// a reviewer reads it with the card. Empty when the card has no coding turn.
+// CardDiff is the newest task the card ran, from its first finished snapshot
+// to its last: a reviewer needs the whole task's change, not only the final
+// turn (a coder often calls finish_task after a turn that edits nothing).
+// Empty when the card has no finished coding turn.
 func (e *Engine) CardDiff(ctx context.Context, cardID int64) (string, error) {
 	tasks, err := e.Store.CardTasks(ctx, cardID)
 	if err != nil {
@@ -617,12 +619,27 @@ func (e *Engine) CardDiff(ctx context.Context, cardID int64) (string, error) {
 		if err != nil {
 			continue
 		}
-		for j := len(turns) - 1; j >= 0; j-- {
-			if turns[j].AfterCommit == "" {
-				continue
+		var before, after string
+		for _, turn := range turns {
+			if before == "" && turn.BeforeCommit != "" {
+				before = turn.BeforeCommit
 			}
-			return e.Diff(ctx, turns[j].ID)
+			if turn.AfterCommit != "" {
+				after = turn.AfterCommit
+			}
 		}
+		if before == "" || after == "" {
+			continue
+		}
+		project, err := e.Store.GetProject(ctx, tasks[i].ProjectID)
+		if err != nil {
+			continue
+		}
+		shadow, err := OpenShadow(ctx, e.shadowPath(project.ID), project.Path)
+		if err != nil {
+			return "", err
+		}
+		return shadow.Diff(ctx, before, after)
 	}
 	return "", nil
 }

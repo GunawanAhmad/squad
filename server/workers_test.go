@@ -104,6 +104,13 @@ func TestNonCoderCardRun(t *testing.T) {
 			t.Fatalf("card run lacks %s: %v", want, names)
 		}
 	}
+	// A one-member project still follows the room rules: Ria's private recall
+	// is not offered, because the card result is shared with every member.
+	for _, name := range names {
+		if name == "recall" {
+			t.Fatalf("a one-member card run kept a private tool: %v", names)
+		}
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	var runs []store.CardRun
 	for {
@@ -284,5 +291,97 @@ func waitRunEnded(t *testing.T, db *store.Store, cardID int64) {
 			t.Fatalf("run never ended: %+v", runs)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestFailedCardTaskClosesTheTask(t *testing.T) {
+	s, db, _ := projectServer(t, &fakeCoder{})
+	be := boardTestEngine(t, s, db)
+	ctx := context.Background()
+	p, err := db.CreateProject(ctx, store.Project{Name: "Shop", Path: t.TempDir()}, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := db.CreateCard(ctx, store.Card{
+		ProjectID: p.ID, ColumnID: doingColumn(t, db, p.ID).ID,
+		Title: "Fail this", Assignee: "dev", CreatedBy: "me",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.ClaimCard(ctx, card.ID, nil); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	task, err := db.CreateStartedCodeTask(ctx, store.CodeTask{
+		CharacterID: "dev", ProjectID: p.ID, CardID: card.ID, Mode: "direct",
+		Goal: card.Title, Cwd: p.Path,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddCardEvent(ctx, store.CardEvent{
+		CardID: card.ID, Kind: "run_started", Actor: "dev", CharacterID: "dev",
+		FromColumnID: &card.ColumnID, ToColumnID: &card.ColumnID, TaskID: &task.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.failCardTask(ctx, task, "the worker crashed")
+	got, err := db.GetCodeTask(ctx, task.ID)
+	if err != nil || got.Status != "failed" || got.Summary != "the worker crashed" {
+		t.Fatalf("task: %+v, %v", got, err)
+	}
+	c, err := db.GetCard(ctx, card.ID)
+	if err != nil || c.State != "stalled" || c.StallCode != "task_failed" {
+		t.Fatalf("card: %+v, %v", c, err)
+	}
+	if be == nil {
+		t.Fatal("board not wired")
+	}
+}
+
+func TestStoppedCardTaskStaysOpen(t *testing.T) {
+	coder := &fakeCoder{err: context.Canceled}
+	s, db, _ := projectServer(t, coder)
+	be := boardTestEngine(t, s, db)
+	ctx := context.Background()
+	p, err := db.CreateProject(ctx, store.Project{Name: "Shop", Path: t.TempDir()}, []string{"dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := db.CreateCard(ctx, store.Card{
+		ProjectID: p.ID, ColumnID: doingColumn(t, db, p.ID).ID,
+		Title: "Stop this", Assignee: "dev", CreatedBy: "me",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.ClaimCard(ctx, card.ID, nil); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	task, err := db.CreateStartedCodeTask(ctx, store.CodeTask{
+		CharacterID: "dev", ProjectID: p.ID, CardID: card.ID, Mode: "direct",
+		Goal: card.Title, Cwd: p.Path,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddCardEvent(ctx, store.CardEvent{
+		CardID: card.ID, Kind: "run_started", Actor: "dev", CharacterID: "dev",
+		FromColumnID: &card.ColumnID, ToColumnID: &card.ColumnID, TaskID: &task.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := s.roster.Get("dev")
+	s.RunCardTask(ctx, card, task, dev, "go")
+	got, err := db.GetCodeTask(ctx, task.ID)
+	if err != nil || got.Status != "open" {
+		t.Fatalf("Stop closed the task: %+v, %v", got, err)
+	}
+	c, err := db.GetCard(ctx, card.ID)
+	if err != nil || c.State != "working" {
+		t.Fatalf("Stop changed the card: %+v, %v", c, err)
+	}
+	if be == nil {
+		t.Fatal("board not wired")
 	}
 }
