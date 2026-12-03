@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"squad/board"
 	"squad/character"
 	"squad/httpx"
 	"squad/store"
@@ -25,7 +26,8 @@ type API struct {
 	Store  *store.Store
 	Roster *character.Roster
 	Tasks  TaskCloser
-	Home   string // the user's home: projects and browsing stay inside it
+	Board  *board.Engine // the project's board; nil only in a test that does not use it
+	Home   string        // the user's home: projects and browsing stay inside it
 	// AgentHome is agent-home: never a project, and a project may not contain
 	// it. Empty means no check.
 	AgentHome string

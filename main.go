@@ -22,6 +22,7 @@ import (
 
 	"squad/agents"
 	"squad/backup"
+	"squad/board"
 	"squad/character"
 	"squad/coding"
 	"squad/httpx"
@@ -186,13 +187,28 @@ func main() {
 		os.Exit(0)
 	}()
 
+	// The board starts a card's coding task and is told whenever a task ends.
+	boardEngine := &board.Engine{Store: db, Roster: chars}
 	mux := http.NewServeMux()
 	api := server.New(chars, db, turns, engine, closer, agentSet.Catalog)
 	api.SetCoding(codingEngine)
+	api.SetBoard(boardEngine)
+	boardEngine.RunTask = api.RunCardTask
+	codingEngine.OnEnd = func(ctx context.Context, task store.CodeTask) {
+		if err := boardEngine.TaskEnded(ctx, task.ID); err != nil {
+			log.Printf("board: task %d ended: %v", task.ID, err)
+		}
+	}
+	go func() {
+		if err := boardEngine.Reconcile(context.Background()); err != nil {
+			log.Printf("board: startup reconcile: %v", err)
+		}
+	}()
 	api.Routes(mux)
 	(&coding.API{Store: db, Engine: codingEngine, Status: launcher.Status}).Routes(mux)
 	(&projects.API{
-		Store: db, Roster: chars, Tasks: codingEngine, Home: userHome, AgentHome: home,
+		Store: db, Roster: chars, Tasks: codingEngine, Board: boardEngine,
+		Home: userHome, AgentHome: home,
 	}).Routes(mux)
 	(&daily.API{Store: db, Daily: dailyAgent, Now: runner.Now, Setting: settings}).Routes(mux)
 

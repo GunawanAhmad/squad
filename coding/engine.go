@@ -65,10 +65,14 @@ type Engine struct {
 	ShadowDir string        // agent-home/shadow
 	IdleStop  time.Duration // stop an agent this long unused (15m)
 	Now       func() time.Time
+	// OnEnd is told once when a task ends (finish_task, fail, CloseTask). The
+	// board uses it to write the card's result and move the card on.
+	OnEnd func(ctx context.Context, task store.CodeTask)
 
 	mu    sync.Mutex
 	live  map[int64]*live
 	turns map[int64]*sync.Mutex // one turn per task at a time
+	ended map[int64]bool        // tasks already reported to OnEnd
 	// active holds the tasks with a turn running, and when each last did
 	// anything: the card shows it once the chat's stream is gone.
 	active map[int64]time.Time
@@ -265,6 +269,7 @@ func (e *Engine) Turn(ctx context.Context, task store.CodeTask, c runner.Charact
 	if now, err := e.Store.GetCodeTask(sctx, task.ID); err == nil && now.Status != "open" {
 		e.stopAgent(task.ID)
 		e.event(sctx, task.ID, nil, "task_end", "", map[string]any{"status": now.Status, "summary": now.Summary}, safeEmit)
+		e.notifyEnd(sctx, now)
 	}
 	return res, turnErr
 }
@@ -428,7 +433,27 @@ func (e *Engine) fail(ctx context.Context, task store.CodeTask, emit func(runner
 	}
 	e.stopAgent(task.ID)
 	e.event(ctx, task.ID, nil, "task_end", "", map[string]any{"status": "failed", "summary": reason}, emit)
+	if failed, err := e.Store.GetCodeTask(ctx, task.ID); err == nil {
+		e.notifyEnd(ctx, failed)
+	}
 	return errors.New(reason)
+}
+
+// notifyEnd reports a task's end to the board once, however many paths saw it.
+func (e *Engine) notifyEnd(ctx context.Context, task store.CodeTask) {
+	e.mu.Lock()
+	if e.ended == nil {
+		e.ended = map[int64]bool{}
+	}
+	if e.ended[task.ID] {
+		e.mu.Unlock()
+		return
+	}
+	e.ended[task.ID] = true
+	e.mu.Unlock()
+	if e.OnEnd != nil {
+		e.OnEnd(ctx, task)
+	}
 }
 
 // event stores one feed entry and streams it.
@@ -512,6 +537,9 @@ func (e *Engine) CloseTask(ctx context.Context, taskID int64, status string) err
 		return err
 	}
 	_, err := e.Store.StaleCodeApprovals(ctx, taskID)
+	if closed, gerr := e.Store.GetCodeTask(ctx, taskID); gerr == nil && closed.Status != "open" {
+		e.notifyEnd(ctx, closed)
+	}
 	return err
 }
 

@@ -186,11 +186,11 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A project room carries the project: its coders get the project block and
-	// the tasks a turn starts run there. Without a coding engine a project room
-	// behaves like a social room.
+	// A project room carries the project: every member sees its board and can
+	// create cards; a coder also sees its folder and open task. Without a
+	// board or coding engine the room still answers, just without those tools.
 	var project *store.Project
-	if room.Kind == store.RoomProject && s.coding != nil {
+	if room.Kind == store.RoomProject {
 		p, err := s.db.ProjectByRoom(r.Context(), room.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "unknown project", http.StatusNotFound)
@@ -221,7 +221,7 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		char := character.ToAssistant(c, provider, model)
 		chars[c.ID] = char
 		member := runner.Member{ID: c.ID, Name: c.Name, Character: char}
-		if project != nil && c.Coding && project.Path != "" {
+		if project != nil && s.coding != nil && c.Coding && project.Path != "" {
 			var open *store.CodeTask
 			task, err := s.db.OpenProjectTask(r.Context(), project.ID, c.ID)
 			switch {
@@ -245,7 +245,17 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 
 	roomReq := runner.RoomRequest{Room: room, Members: members, Input: req.Content}
 	if project != nil {
-		roomReq.TaskProject = project.ID
+		// The board is the workflow: every member gets it, so any of them can
+		// create a card. start_task is deliberately not offered here.
+		roomReq.BoardProject = project.ID
+		if s.board != nil {
+			text, err := s.board.Prompt(r.Context(), project.ID)
+			if err != nil {
+				log.Printf("project %d: board prompt: %v", project.ID, err)
+			} else {
+				roomReq.Board = text
+			}
+		}
 	}
 
 	stream := newStream(w)
@@ -259,6 +269,11 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if project != nil {
 		s.startNewTasks(r.Context(), *project, chars)
+		if s.board != nil {
+			if err := s.board.ReconcileProject(r.Context(), project.ID); err != nil {
+				log.Printf("project %d: board: %v", project.ID, err)
+			}
+		}
 	}
 	stream.send(map[string]any{"type": "done"})
 }

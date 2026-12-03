@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"squad/board"
 	"squad/character"
 	"squad/llm/acp"
 	"squad/runner"
@@ -63,6 +64,7 @@ type Server struct {
 	catalog   *acp.Catalog     // detected models; nil in tests that never touch them
 	now       func() time.Time // injectable clock for tests
 	coding    Coder            // coding tasks; nil when no coder can work
+	board     *board.Engine    // the project boards; nil in tests that do not use them
 }
 
 // Coder runs coding tasks: a task thread's messages go to its open task.
@@ -74,6 +76,9 @@ type Coder interface {
 
 // SetCoding wires the coding engine.
 func (s *Server) SetCoding(c Coder) { s.coding = c }
+
+// SetBoard wires the project boards.
+func (s *Server) SetBoard(b *board.Engine) { s.board = b }
 
 // New serves the API for chars, backed by db. engine and closer drive the
 // poll (/api/assistant/due); either may be nil when nothing polls.
@@ -590,7 +595,8 @@ func projectBlock(p store.Project, open *store.CodeTask, lastActive time.Time, r
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n\n<project>\nYou are in the project %q (%s at %s). You can't see its files from chat. "+
-		"To read, explain or change its code, call start_task with a one-line goal; the task works inside that folder.\n",
+		"Work starts from a card on this project's board: create one with create_card, assigned to you, in a work column; "+
+		"the app then opens a coding task for the card inside that folder.\n",
 		p.Name, kind, p.Path)
 	if open != nil {
 		fmt.Fprintf(&b, "Your open task #%d: %s\n", open.ID, open.Goal)
@@ -611,6 +617,11 @@ func (s *Server) runTaskTurn(ctx context.Context, task store.CodeTask, c runner.
 
 	after := context.WithoutCancel(ctx)
 	now, gerr := s.db.GetCodeTask(after, task.ID)
+	if s.board != nil && task.CardID != 0 {
+		if berr := s.board.TaskEnded(after, task.ID); berr != nil {
+			log.Printf("task %d: board: %v", task.ID, berr)
+		}
+	}
 	if gerr == nil && task.Status == "open" && now.Status == "done" {
 		if p, perr := s.db.GetProject(after, task.ProjectID); perr == nil {
 			if room, rerr := s.db.GetRoom(after, p.RoomID); rerr == nil {
@@ -621,6 +632,26 @@ func (s *Server) runTaskTurn(ctx context.Context, task store.CodeTask, c runner.
 		}
 	}
 	return res, err
+}
+
+// RunCardTask starts one board-created coding task. The board passes the card
+// context as the trigger; the task turn then runs in its own thread.
+func (s *Server) RunCardTask(ctx context.Context, card store.Card, task store.CodeTask, c character.Character, input string) {
+	if s.coding == nil {
+		log.Printf("card %d: no coding engine for task %d", card.ID, task.ID)
+		return
+	}
+	available := s.available()
+	set := s.settings(ctx)
+	provider, model, err := character.ResolveModel(c, "", available, runner.DefaultModel(available, set.DefaultModel))
+	if err != nil {
+		log.Printf("card %d: task %d: %v", card.ID, task.ID, err)
+		return
+	}
+	char := character.ToAssistant(c, provider, model)
+	if _, err := s.runTaskTurn(context.WithoutCancel(ctx), task, char, input, "trigger", func(runner.Event) {}); err != nil {
+		log.Printf("card %d: task %d: %v", card.ID, task.ID, err)
+	}
 }
 
 // startNewTasks starts the tasks a project-chat turn opened: each one is

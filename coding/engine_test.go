@@ -548,6 +548,36 @@ func TestFinishTaskClosesAgent(t *testing.T) {
 	}
 }
 
+func TestTaskEndNotifiesOnEndOnce(t *testing.T) {
+	r := newRig(t)
+	var mu sync.Mutex
+	var ended []int64
+	r.e.OnEnd = func(_ context.Context, task store.CodeTask) {
+		mu.Lock()
+		ended = append(ended, task.ID)
+		mu.Unlock()
+	}
+	r.next = func(AgentSetup) *fakeAgent {
+		return &fakeAgent{stream: func(ctx context.Context, _ *fakeAgent, req llm.Request) (llm.Response, error) {
+			if _, err := req.Exec(ctx, "", llm.ToolCall{Name: "finish_task", Arguments: `{"summary":"fixed it"}`}); err != nil {
+				return llm.Response{}, err
+			}
+			return llm.Response{Text: "done"}, nil
+		}}
+	}
+	if _, err := r.turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.CloseTask(context.Background(), r.task.ID, "closed"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ended) != 1 || ended[0] != r.task.ID {
+		t.Fatalf("OnEnd calls: %v (want once for task %d)", ended, r.task.ID)
+	}
+}
+
 func TestReapStopsIdleAgent(t *testing.T) {
 	r := newRig(t)
 	if _, err := r.turn(context.Background(), "go"); err != nil {

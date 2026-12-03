@@ -179,15 +179,10 @@ func TestDeleteProjectRoomRefused(t *testing.T) {
 	}
 }
 
-// Asking a coder for work in the project's chat creates the task in the
-// project's folder, posts the start into the chat, and runs the task's own
-// turn with the trigger role.
-func TestProjectChatStartsTask(t *testing.T) {
-	coder := &fakeCoder{began: make(chan struct{}, 1)}
-	s, db, _ := projectServer(t, coder, llm.FakeStep{
-		Exec: []llm.FakeExec{{Call: llm.ToolCall{Name: "start_task", Arguments: `{"goal":"add a README line"}`}}},
-		Text: "On it.",
-	})
+// A project chat creates work as cards now: create_card is offered and
+// start_task is not, so the board is the only way work starts.
+func TestProjectChatOffersCreateCardNotStartTask(t *testing.T) {
+	s, db, fake := projectServer(t, &fakeCoder{}, llm.FakeStep{Text: "Ask me to add a card."})
 	ctx := context.Background()
 	p, err := db.CreateProject(ctx, store.Project{Name: "Shop", Path: t.TempDir()}, []string{"dev"})
 	if err != nil {
@@ -197,46 +192,17 @@ func TestProjectChatStartsTask(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("post: %d %s", w.Code, w.Body)
 	}
-	events := decodeEvents(t, w.Body.Bytes())
-	if last := events[len(events)-1]; last["type"] != "done" {
-		t.Fatalf("stream did not end with done: %v", events)
+	names := toolNames(t, fake.Requests(), 0)
+	var hasCard, hasStart bool
+	for _, name := range names {
+		hasCard = hasCard || name == "create_card"
+		hasStart = hasStart || name == "start_task"
 	}
-
-	task, err := db.OpenProjectTask(ctx, p.ID, "dev")
-	if err != nil {
-		t.Fatal(err)
+	if !hasCard || hasStart {
+		t.Fatalf("project chat tools: %v (want create_card, no start_task)", names)
 	}
-	if task.StartedAt == nil {
-		t.Fatalf("the task was not claimed: %+v", task)
-	}
-	select {
-	case <-coder.began:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the task turn never ran")
-	}
-	coder.mu.Lock()
-	inputs, roles := append([]string(nil), coder.inputs...), append([]string(nil), coder.roles...)
-	coder.mu.Unlock()
-	want := fmt.Sprintf("Begin task #%d: add a README line", task.ID)
-	if len(inputs) != 1 || inputs[0] != want || roles[0] != "trigger" {
-		t.Fatalf("task turn: %v %v (want %q trigger)", inputs, roles, want)
-	}
-
-	msgs, err := db.Messages(ctx, "room:"+p.RoomID+":me", 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, m := range msgs {
-		if m.Content == fmt.Sprintf("Started task #%d: add a README line", task.ID) {
-			if m.Role != "assistant" || m.Speaker != "dev" {
-				t.Fatalf("start line: %+v", m)
-			}
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("the room transcript lacks the start line: %+v", msgs)
+	if tasks, err := db.OpenCodeTasks(ctx); err != nil || len(tasks) != 0 {
+		t.Fatalf("a task row exists: %+v, %v", tasks, err)
 	}
 }
 
