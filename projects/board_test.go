@@ -182,7 +182,7 @@ func TestCreateCardMoveAndDelete(t *testing.T) {
 	b := readBoard(t, h, p.ID)
 	doing := findColumn(t, b, "Doing")
 	w := call(t, h, "POST", fmt.Sprintf("/api/projects/%d/cards", p.ID),
-		fmt.Sprintf(`{"title":"Write a note","description":"The brief","columnId":%d,"assignee":"ria"}`, doing.ID))
+		fmt.Sprintf(`{"title":"Write a note","description":"The brief","columnId":%d,"assignee":"dev"}`, doing.ID))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create card: %d %s", w.Code, w.Body)
 	}
@@ -190,7 +190,8 @@ func TestCreateCardMoveAndDelete(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil {
 		t.Fatalf("%v: %s", err, w.Body)
 	}
-	if made.State != "stalled" || made.StateReason != "Ria can't work cards yet" || made.ColumnID != doing.ID || made.Assignee != "ria" {
+	// A coder in a folderless project is the stall that remains in piece 3.
+	if made.State != "stalled" || made.StateReason != "this project has no folder" || made.ColumnID != doing.ID || made.Assignee != "dev" {
 		t.Fatalf("created card: %+v", made)
 	}
 	if b := readBoard(t, h, p.ID); b.NeedsYou != 1 {

@@ -172,34 +172,6 @@ func TestCoderInWorkColumnStartsATask(t *testing.T) {
 	}
 }
 
-func TestNonCoderStallsWithReason(t *testing.T) {
-	db := storetest.New(t)
-	fake := newFakeRun()
-	e := buildEngine(t, db, fake)
-	p := newBoardProject(t, db, t.TempDir(), "ria")
-	card := testCard(t, db, p, "Doing", "ria", "Research this")
-
-	if err := e.StartCard(context.Background(), card.ID); err != nil {
-		t.Fatal(err)
-	}
-	got, err := db.GetCard(context.Background(), card.ID)
-	if err != nil || got.State != "stalled" || got.StateReason != "Ria can't work cards yet" || got.StallCode != "cannot_work" {
-		t.Fatalf("card: %+v, %v", got, err)
-	}
-	if n, err := db.NeedsYou(context.Background(), p.ID); err != nil || n != 1 {
-		t.Fatalf("needs you: %d, %v", n, err)
-	}
-	if err := e.StartCard(context.Background(), card.ID); err != nil {
-		t.Fatal(err)
-	}
-	if stalls := eventsOf(t, db, card.ID, "stalled"); len(stalls) != 1 {
-		t.Fatalf("a second stall event: %+v", stalls)
-	}
-	if fake.count() != 0 {
-		t.Fatal("a non-coder started a coding task")
-	}
-}
-
 func TestFolderlessCoderStalls(t *testing.T) {
 	db := storetest.New(t)
 	e := buildEngine(t, db, newFakeRun())

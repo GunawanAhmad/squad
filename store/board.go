@@ -721,7 +721,8 @@ func (s *Store) StallCard(ctx context.Context, cardID int64, reason, stallCode, 
 }
 
 // CancelCardRun clears a working, queued or stalled card without a result, for
-// a user move, reassignment or delete. The event keeps the reason.
+// a user move, reassignment or delete. The caller records the stop event,
+// because it knows whether the run was a coding task or a card run.
 func (s *Store) CancelCardRun(ctx context.Context, cardID int64, actor, note string) (Card, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -739,9 +740,6 @@ func (s *Store) CancelCardRun(ctx context.Context, cardID int64, actor, note str
 	if _, err := tx.Exec(ctx, `
 		UPDATE cards SET state = 'idle', state_reason = '', stall_code = '', queued_at = NULL, updated_at = now()
 		WHERE id = $1`, cardID); err != nil {
-		return Card{}, false, err
-	}
-	if _, err := addCardEvent(ctx, tx, CardEvent{CardID: cardID, Kind: "run_finished", Actor: actor, Note: "stopped: " + note}); err != nil {
 		return Card{}, false, err
 	}
 	card, err = scanCard(tx.QueryRow(ctx, `SELECT `+cardCols+` FROM cards WHERE id = $1`, cardID))

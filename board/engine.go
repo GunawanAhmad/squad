@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
+	"sync"
 
 	"squad/character"
 	"squad/store"
@@ -18,8 +20,13 @@ import (
 // it in its own goroutine; the callback must not block the board forever.
 type RunTask func(ctx context.Context, card store.Card, task store.CodeTask, c character.Character, input string)
 
+// RunCard runs one non-coding worker's card run. The engine starts it in its
+// own goroutine; a returned error stalls the card unless the tool already
+// moved it.
+type RunCard func(ctx context.Context, card store.Card, run store.CardRun, c character.Character, input string) error
+
 // Engine is the board's workflow. It owns no HTTP and no agent process: the
-// server supplies RunTask, and piece 3 supplies RunCard for non-coders.
+// server supplies RunTask and RunCard.
 type Engine struct {
 	Store *store.Store
 	// Roster answers who a character is (name, Coding, provider).
@@ -27,6 +34,11 @@ type Engine struct {
 	// RunTask starts a coding task's turn. Nil in a test that only inspects
 	// state; production always sets it.
 	RunTask RunTask
+	// RunCard starts a non-coding worker's run. Nil for a coder-only test.
+	RunCard RunCard
+
+	mu   sync.Mutex
+	runs map[int64]context.CancelFunc // card run id -> its cancellable turn
 }
 
 // Reconcile starts every eligible card in every live project.
@@ -68,6 +80,11 @@ func (e *Engine) ReconcileProject(ctx context.Context, projectID int64) error {
 		if c.State == "idle" || c.State == "queued" {
 			eligible = append(eligible, c)
 		}
+		// Piece 2 stalled every non-coder with cannot_work. Those cards become
+		// workable now; every other stall still waits for the user.
+		if c.State == "stalled" && c.StallCode == "cannot_work" {
+			eligible = append(eligible, c)
+		}
 	}
 	sort.SliceStable(eligible, func(i, j int) bool {
 		a, b := eligible[i], eligible[j]
@@ -98,8 +115,16 @@ func (e *Engine) StartCard(ctx context.Context, cardID int64) error {
 	if err != nil {
 		return err
 	}
-	if card.State == "working" || card.State == "stalled" {
+	if card.State == "working" {
 		return nil
+	}
+	retry := false
+	if card.State == "stalled" {
+		c, ok := e.Roster.Get(card.Assignee)
+		if !ok || c.Coding || card.StallCode != "cannot_work" {
+			return nil
+		}
+		retry = true
 	}
 	cols, err := e.Store.BoardColumns(ctx, card.ProjectID)
 	if err != nil {
@@ -109,7 +134,11 @@ func (e *Engine) StartCard(ctx context.Context, cardID int64) error {
 	if !ok || !workColumn(cols, col) {
 		return nil
 	}
-	claimed, ok, err := e.Store.ClaimCard(ctx, card.ID, []string{"idle", "queued"})
+	from := []string{"idle", "queued"}
+	if retry {
+		from = append(from, "stalled")
+	}
+	claimed, ok, err := e.Store.ClaimCard(ctx, card.ID, from)
 	if err != nil {
 		return err
 	}
@@ -145,8 +174,47 @@ func (e *Engine) StartCard(ctx context.Context, cardID int64) error {
 	}
 
 	if !c.Coding {
-		_, _, err := e.Store.StallCard(ctx, card.ID, fmt.Sprintf("%s can't work cards yet", c.Name), "cannot_work", "system")
-		return err
+		if e.RunCard == nil {
+			_, _, err := e.Store.StallCard(ctx, card.ID, "no worker is configured for this card", "run_failed", "system")
+			return err
+		}
+		run, err := e.Store.CreateCardRun(ctx, card.ID, card.Assignee)
+		if errors.Is(err, store.ErrBusy) {
+			_, _, serr := e.Store.StallCard(ctx, card.ID, "a run is already working this card", "run_failed", "system")
+			return serr
+		}
+		if err != nil {
+			_, _, serr := e.Store.StallCard(ctx, card.ID, "couldn't start a run: "+err.Error(), "start_failed", "system")
+			if serr != nil {
+				return errors.Join(err, serr)
+			}
+			return err
+		}
+		if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+			CardID: card.ID, Kind: "run_started", Actor: card.Assignee, CharacterID: card.Assignee,
+			FromColumnID: &card.ColumnID, ToColumnID: &card.ColumnID, RunID: &run.ID, Note: card.Title,
+		}); err != nil {
+			return err
+		}
+		input, err := e.CardContext(ctx, card.ID)
+		if err != nil {
+			return err
+		}
+		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		e.mu.Lock()
+		if e.runs == nil {
+			e.runs = map[int64]context.CancelFunc{}
+		}
+		e.runs[run.ID] = cancel
+		e.mu.Unlock()
+		go func() {
+			rerr := e.RunCard(runCtx, card, run, c, input)
+			e.mu.Lock()
+			delete(e.runs, run.ID)
+			e.mu.Unlock()
+			e.finishCardRun(context.WithoutCancel(runCtx), run, rerr)
+		}()
+		return nil
 	}
 	if strings.TrimSpace(project.Path) == "" {
 		_, _, err := e.Store.StallCard(ctx, card.ID, "this project has no folder", "folder_missing", "system")
@@ -291,6 +359,35 @@ func (e *Engine) FinishCard(ctx context.Context, cardID int64, characterID, resu
 // StopCard clears a card's working/queued state for a user edit and returns its
 // open coding task, if any, so the caller closes it with the coding engine.
 func (e *Engine) StopCard(ctx context.Context, cardID int64, actor, reason string) (store.CodeTask, bool, error) {
+	// End a card run before its context and card state go away, so its wrapper
+	// sees "stopped" and cannot stall the card the user just moved.
+	if run, err := e.Store.OpenCardRun(ctx, cardID); err == nil {
+		if _, err := e.Store.EndCardRun(ctx, run.ID, "stopped", "stopped: "+reason); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return store.CodeTask{}, false, err
+		}
+		if started, err := e.Store.LatestCardEventForRun(ctx, run.ID, "run_started"); err == nil {
+			if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+				CardID: cardID, Kind: "run_finished", Actor: actor, CharacterID: run.CharacterID,
+				FromColumnID: started.ToColumnID, ToColumnID: started.ToColumnID, RunID: &run.ID,
+				Note: "stopped: " + reason, Payload: []byte(`{"status":"stopped"}`),
+			}); err != nil {
+				return store.CodeTask{}, false, err
+			}
+		}
+		e.mu.Lock()
+		cancel := e.runs[run.ID]
+		delete(e.runs, run.ID)
+		e.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return store.CodeTask{}, false, err
+	}
+	cardRun := false
+	if _, err := e.Store.OpenCardRun(ctx, cardID); err == nil {
+		cardRun = true
+	}
 	if _, ok, err := e.Store.CancelCardRun(ctx, cardID, actor, reason); err != nil {
 		return store.CodeTask{}, false, err
 	} else if !ok {
@@ -303,7 +400,92 @@ func (e *Engine) StopCard(ctx context.Context, cardID int64, actor, reason strin
 	if err != nil {
 		return store.CodeTask{}, false, err
 	}
+	if !cardRun {
+		// A card run records its stop above; a coding task's stop is recorded
+		// here because its own end will see the card already idle.
+		var from *int64
+		if started, err := e.Store.LatestCardEventForTask(ctx, task.ID, "run_started"); err == nil {
+			from = started.ToColumnID
+		}
+		if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+			CardID: cardID, Kind: "run_finished", Actor: actor, CharacterID: task.CharacterID,
+			FromColumnID: from, ToColumnID: from, TaskID: &task.ID,
+			Note: "stopped: " + reason, Payload: []byte(`{"status":"stopped"}`),
+		}); err != nil {
+			return store.CodeTask{}, false, err
+		}
+	}
 	return task, true, nil
+}
+
+// finishCardRun records a card run's outcome. A tool (finish_card/send_back)
+// moves the card; this wrapper only observes. A run that returns without a
+// move is a failed step the user has to see.
+func (e *Engine) finishCardRun(ctx context.Context, run store.CardRun, runErr error) {
+	current, err := e.Store.GetCardRun(ctx, run.ID)
+	if err != nil || current.Status != "running" {
+		return
+	}
+	card, err := e.Store.GetCard(ctx, current.CardID)
+	if errors.Is(err, store.ErrNotFound) {
+		_, _ = e.Store.EndCardRun(ctx, current.ID, "stopped", "the card was deleted")
+		return
+	}
+	if err != nil {
+		log.Printf("board: card run %d: %v", current.ID, err)
+		return
+	}
+	started, err := e.Store.LatestCardEventForRun(ctx, current.ID, "run_started")
+	if err != nil {
+		_, _ = e.Store.EndCardRun(ctx, current.ID, "failed", "the run had no start record")
+		return
+	}
+	latest, lerr := e.Store.LatestCardRunStarted(ctx, card.ID)
+	if lerr == nil && (latest.RunID == nil || *latest.RunID != current.ID) {
+		_, _ = e.Store.EndCardRun(ctx, current.ID, "stopped", "another run has the card")
+		return
+	}
+	moved := started.ToColumnID == nil || card.ColumnID != *started.ToColumnID || card.State != "working"
+	status, summary := "done", ""
+	if runErr != nil {
+		status, summary = "failed", runErr.Error()
+	}
+	if !moved {
+		status = "failed"
+		if runErr == nil {
+			summary = "the run ended without finishing the card"
+		}
+	} else if status == "done" {
+		if results, err := e.Store.CardResults(ctx, card.ID); err == nil && len(results) > 0 {
+			summary = results[len(results)-1].Text
+		}
+	}
+	if _, err := e.Store.EndCardRun(ctx, current.ID, status, summary); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return
+		}
+		log.Printf("board: card run %d: %v", current.ID, err)
+		return
+	}
+	if _, err := e.Store.AddCardEvent(ctx, store.CardEvent{
+		CardID: card.ID, Kind: "run_finished", Actor: current.CharacterID, CharacterID: current.CharacterID,
+		FromColumnID: started.ToColumnID, ToColumnID: started.ToColumnID, RunID: &current.ID,
+		Note: summary, Payload: []byte(`{"status":"` + status + `"}`),
+	}); err != nil {
+		log.Printf("board: card run %d: recording its end: %v", current.ID, err)
+	}
+	if !moved {
+		reason := summary
+		if runErr != nil {
+			reason = "the run failed: " + runErr.Error()
+		}
+		if _, _, err := e.Store.StallCard(ctx, card.ID, reason, "run_failed", "system"); err != nil {
+			log.Printf("board: card %d: stalling the failed run: %v", card.ID, err)
+		}
+	}
+	if err := e.ReconcileProject(ctx, card.ProjectID); err != nil {
+		log.Printf("board: card run %d: reconciling: %v", current.ID, err)
+	}
 }
 
 // NeedsYou is the board's count for the navigation.
