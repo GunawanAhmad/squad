@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { createCard, getBoard, type Board } from '../board';
 import { ask, errorToast, toast } from '../ui';
 import {
@@ -32,6 +32,7 @@ const cardId = ref(0);
 const workflow = ref<InstanceType<typeof BoardWorkflow>>();
 const newCardDialog = ref<InstanceType<typeof AppDialog>>();
 const draft = reactive({ title: '', description: '', columnId: '', assignee: '', saving: false, error: '' });
+let boardTimer = 0;
 
 const members = computed(() =>
   (project.value?.room.members ?? []).map((id) => props.chars.find((c) => c.id === id)).filter((c): c is Character => !!c),
@@ -75,7 +76,17 @@ onMounted(async () => {
   } catch (err) {
     errorToast(err);
   }
+  // A working card or a card run changes on its own; keep the board honest.
+  boardTimer = window.setInterval(async () => {
+    if (view.value !== 'board' || !board.value) return;
+    try {
+      board.value = await getBoard(props.projectId);
+    } catch {
+      // A closed server or a restart: the next tick retries.
+    }
+  }, 5000);
 });
+onUnmounted(() => clearInterval(boardTimer));
 
 function roomUpdated(r: Room) {
   if (project.value) project.value = { ...project.value, room: r };

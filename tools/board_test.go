@@ -144,6 +144,9 @@ func TestSendBackMovesAndEndsTask(t *testing.T) {
 	ctx := context.Background()
 	p := boardProject(t, db, t.TempDir(), "dev")
 	card := boardCard(t, db, p, "Doing", "dev")
+	if _, ok, err := db.ClaimCard(ctx, card.ID, []string{"idle"}); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
 	task, err := db.CreateStartedCodeTask(ctx, store.CodeTask{
 		CharacterID: "dev", ProjectID: p.ID, Mode: "direct", Goal: card.Title, Cwd: p.Path, CardID: card.ID,
 	})

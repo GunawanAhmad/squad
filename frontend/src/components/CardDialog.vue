@@ -63,7 +63,13 @@ function followRun() {
       const newest = [...res.messages].reverse().find((m) => (m.role === 'assistant' || m.role === 'tool') && m.content);
       if (newest) activity.value = newest.content;
       const fresh = await getCardRun(run.id);
-      if (card.value?.id === fresh.card.id) card.value = fresh.card;
+      if (card.value?.id === fresh.card.id) {
+        card.value = fresh.card;
+        if (fresh.card.latestRun?.status !== 'running') {
+          draft.columnId = String(fresh.card.columnId);
+          draft.assignee = fresh.card.assignee;
+        }
+      }
     } catch {
       // The next tick retries; a stopped server should not break the card.
     }

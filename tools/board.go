@@ -174,6 +174,16 @@ func sendBackTool() *Tool {
 			if card.Assignee != env.CharacterID {
 				return text("This card belongs to someone else."), nil
 			}
+			if card.State != "working" {
+				return text("This card is not working."), nil
+			}
+			if strings.HasPrefix(env.ConversationID, "task:") {
+				if _, err := env.DB.OpenCodeTask(ctx, env.ConversationID); errors.Is(err, store.ErrNotFound) {
+					return text("This task has ended."), nil
+				} else if err != nil {
+					return Result{}, err
+				}
+			}
 			moved, err := env.DB.SendBackCard(ctx, card.ID, env.CharacterID, note)
 			if errors.Is(err, store.ErrFirstColumn) {
 				return text("The card is already in the first column."), nil
