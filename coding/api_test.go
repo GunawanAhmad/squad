@@ -190,7 +190,7 @@ func TestAddProjectRejectsFolderContainingAgentHome(t *testing.T) {
 	a, home, h, _ := apiRig(t)
 	mkdir(t, a.AgentHome)
 	// The app's own repo (agent-home's parent) and anything above it hold the
-	// chat agents' unsandboxed homes, backups and .env.
+	// chat agents' homes, backups and .env.
 	for _, path := range []string{filepath.Join(home, "squad"), filepath.Dir(filepath.Join(home, "squad"))} {
 		if path == home {
 			continue // refused for being the home folder already

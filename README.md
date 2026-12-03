@@ -235,7 +235,8 @@ and command.
   anything you can, and commit.
 - **Approvals:** edits inside the folder run; every shell command waits on the
   card for **Approve**, **Allow for this task** (that exact command, this task
-  only) or **Reject**. The app never answers "always", so no rule outlives the
+  only) or **Reject**, unless your own or the project's Claude settings already
+  allow it. The app never answers "always", so no rule outlives the
   task (Claude Code also runs read-only commands such as `ls`, and simple
   file commands such as `touch`, without asking). Stop cancels the turn and
   any waiting request. **Auto-approve
@@ -306,10 +307,11 @@ Vite; Postgres, SearXNG and Ollama stay up.
 | `TZ` | `Asia/Makassar` | Time zone for days and check-ins. |
 | `EMBEDDINGS_URL`, `EMBEDDINGS_MODEL` | unset, `bge-m3` | Turn on vector search. |
 
-Provider keys are not app settings: they live in each agent's own sign-in under
-`agent-home/`, and the agents get only `PATH` and `HOME` from the app. Every
-Compose service binds to `127.0.0.1` only. Published Docker ports bypass the
-host firewall, so don't change them to `0.0.0.0`.
+Provider keys are not app settings: each chat agent keeps its own sign-in
+under `agent-home/` and gets only `PATH` and `HOME` from the app. Coders use
+your own login and run with your whole environment. Every Compose service
+binds to `127.0.0.1` only. Published Docker ports bypass the host firewall,
+so don't change them to `0.0.0.0`.
 
 ### Smoke test
 

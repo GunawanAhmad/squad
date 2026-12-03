@@ -70,6 +70,7 @@ func NewTask(cfg TaskConfig) (*TaskModel, error) {
 		f = openCodeFlavor
 		f.mode = "squad-code"
 		f.cleanup = nil // sessions are resumed, never deleted per turn
+		f.missing = "opencode auth login (pick OpenCode Go)"
 	case "claude":
 		f = claudeTaskFlavor()
 	default:

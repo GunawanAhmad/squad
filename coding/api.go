@@ -133,8 +133,8 @@ func (a *API) handleAddProject(w http.ResponseWriter, r *http.Request) {
 		} else if a.AgentHome != "" && within(path, a.AgentHome) {
 			why = "That folder belongs to the app."
 		} else if a.AgentHome != "" && contains(path, a.AgentHome) {
-			// The app's own folder holds the chat agents' unsandboxed homes,
-			// backups and .env: a coder must never read or write them.
+			// The app's own folder holds the chat agents' homes, backups and
+			// .env: a coder working there could read or change the app itself.
 			why = "That folder holds the app itself; pick a folder that doesn't contain it."
 		}
 	}

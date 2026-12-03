@@ -364,6 +364,28 @@ func TestTaskWritesNothingIntoHome(t *testing.T) {
 	}
 }
 
+func TestOpenCodeTaskSignInHint(t *testing.T) {
+	a := newFakeAgent(sdk.McpCapabilities{Http: true})
+	a.authRequired = true
+	tools, err := NewToolServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tools.Close() })
+	m, err := NewTask(TaskConfig{Agent: "opencode", Home: t.TempDir(), Cwd: t.TempDir(), Tools: tools, Dial: a.dialer()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	err = m.Open(context.Background(), echoSpec())
+	if err == nil || !strings.Contains(err.Error(), "opencode auth login (pick OpenCode Go)") {
+		t.Fatalf("open: %v", err)
+	}
+	if strings.Contains(err.Error(), "HOME=") {
+		t.Fatalf("sign-in hint sets a home: %v", err)
+	}
+}
+
 func TestCodeConfigEnvAgent(t *testing.T) {
 	var raw string
 	for _, kv := range CodeConfigEnv() {
