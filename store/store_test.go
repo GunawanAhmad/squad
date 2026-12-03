@@ -191,7 +191,7 @@ func TestSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != 14 {
-		t.Fatalf("schema version = %d, want 14", v)
+	if v != 15 {
+		t.Fatalf("schema version = %d, want 15", v)
 	}
 }

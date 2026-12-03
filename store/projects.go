@@ -66,6 +66,9 @@ func (s *Store) CreateProject(ctx context.Context, p Project, members []string) 
 		return Project{}, err
 	}
 	p.RoomID, p.Name = room.ID, room.Name
+	if err := createBoard(ctx, tx, p.ID); err != nil {
+		return Project{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Project{}, err
 	}

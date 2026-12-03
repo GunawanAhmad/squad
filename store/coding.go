@@ -25,6 +25,7 @@ type CodeTask struct {
 	CharacterID    string
 	ConversationID string
 	ProjectID      int64
+	CardID         int64  // the board card this task works, 0 for a chat task
 	Mode           string // direct | isolated
 	Status         string // open | done | closed | failed
 	Goal           string
@@ -75,15 +76,19 @@ func uniqueViolation(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "23505"
 }
 
-const codeTaskCols = `id, character_id, conversation_id, project_id, mode, status, goal, agent, model,
+const codeTaskCols = `id, character_id, conversation_id, project_id, card_id, mode, status, goal, agent, model,
 	session_id, cwd, summary, created_at, started_at, ended_at`
 
 func scanCodeTask(row pgx.Row) (CodeTask, error) {
 	var t CodeTask
-	err := row.Scan(&t.ID, &t.CharacterID, &t.ConversationID, &t.ProjectID, &t.Mode, &t.Status, &t.Goal,
+	var cardID *int64
+	err := row.Scan(&t.ID, &t.CharacterID, &t.ConversationID, &t.ProjectID, &cardID, &t.Mode, &t.Status, &t.Goal,
 		&t.Agent, &t.Model, &t.SessionID, &t.Cwd, &t.Summary, &t.CreatedAt, &t.StartedAt, &t.EndedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CodeTask{}, ErrNotFound
+	}
+	if cardID != nil {
+		t.CardID = *cardID
 	}
 	return t, err
 }
@@ -92,16 +97,31 @@ func scanCodeTask(row pgx.Row) (CodeTask, error) {
 // by the coder). A second open task for the same coder in the project, or a
 // second open Direct task on the project, is ErrBusy.
 func (s *Store) CreateCodeTask(ctx context.Context, t CodeTask) (CodeTask, error) {
+	return s.createCodeTask(ctx, t, false)
+}
+
+// CreateStartedCodeTask is CreateCodeTask and its claim in one transaction: a
+// board card's task is already started, so a project-chat claim can never pick
+// it up as a new task.
+func (s *Store) CreateStartedCodeTask(ctx context.Context, t CodeTask) (CodeTask, error) {
+	return s.createCodeTask(ctx, t, true)
+}
+
+func (s *Store) createCodeTask(ctx context.Context, t CodeTask, startNow bool) (CodeTask, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return CodeTask{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var card *int64
+	if t.CardID != 0 {
+		card = &t.CardID
+	}
 	got, err := scanCodeTask(tx.QueryRow(ctx, `
-		INSERT INTO code_tasks (character_id, conversation_id, project_id, mode, goal, cwd)
-		VALUES ($1, '', $2, $3, $4, $5)
-		RETURNING `+codeTaskCols, t.CharacterID, t.ProjectID, t.Mode, t.Goal, t.Cwd))
+		INSERT INTO code_tasks (character_id, conversation_id, project_id, mode, goal, cwd, card_id, started_at)
+		VALUES ($1, '', $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() ELSE NULL END)
+		RETURNING `+codeTaskCols, t.CharacterID, t.ProjectID, t.Mode, t.Goal, t.Cwd, card, startNow))
 	if uniqueViolation(err) {
 		return CodeTask{}, ErrBusy
 	}
