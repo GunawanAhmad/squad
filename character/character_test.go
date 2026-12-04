@@ -126,15 +126,21 @@ func TestAssistantPersonaFitsBudget(t *testing.T) {
 	}
 	// The tool-choice rules moved from the persona to the day ability: the
 	// prompt carries them exactly once, and the persona names no day tool.
-	for _, rule := range []string{"Tool choice (", "→ plan_tasks", "call get_overview or get_summary first", "call query_activities (or list_tasks) first"} {
+	// So do the check-in rules; the web and memory rules come once, from
+	// their abilities.
+	for _, rule := range []string{"Tool choice (", "→ plan_tasks", "call get_overview or get_summary first", "call query_activities (or list_tasks) first",
+		"one question at most", "check-ins ask and reflect only", "Use web_search and fetch_url", "use recall before saying"} {
 		if n := strings.Count(cctx.System, rule); n != 1 {
 			t.Fatalf("prompt has %q %d times, want once", rule, n)
 		}
 	}
-	for _, tool := range DayTools {
+	for _, tool := range append([]string{"web_search", "fetch_url", "recall"}, DayTools...) {
 		if strings.Contains(a.Persona, tool) {
-			t.Fatalf("persona still names the day tool %s", tool)
+			t.Fatalf("persona still names the tool %s: its ability says how to use it", tool)
 		}
+	}
+	if strings.Contains(a.Persona, "check-in") {
+		t.Fatal("check-in rules belong to the day ability, not the persona")
 	}
 	if a.Job.Title != "Personal assistant" {
 		t.Fatalf("assistant job: %+v", a.Job)

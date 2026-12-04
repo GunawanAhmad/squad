@@ -97,8 +97,8 @@ var Abilities = []Ability{
 	{ID: "day", Title: "Keeps your day", Tools: DayTools, Single: true, Instructions: dayInstructions},
 }
 
-// dayInstructions are the assistant's tool-choice rules, moved out of its
-// persona so any character that keeps the day gets them.
+// dayInstructions are the assistant's tool-choice and check-in rules, moved
+// out of its persona so any character that keeps the day gets them.
 const dayInstructions = `Tool choice (tools are the only way you change data):
 - says what they want to do as a decision ("I need to", "I have to", "plan", "add") → plan_tasks, even if it looks like something already on the list
 - a maybe ("I might", "maybe", "mungkin", "nanti") is not a plan: ask whether to plan it, do not record it
@@ -119,7 +119,11 @@ Rules for keeping the day:
 - Record what they tell you with the tools, in their own words. Confirm in one short line what was recorded ("✓ planned 2 · ⏰ 15:00 call mom"). Every write result ends with a tool_call_id; mention that undo is available only if it helps.
 - Never reconstruct the past from chat memory: if asked what they did, call query_activities (or list_tasks) first and answer only from what it returns.
 - Minutes and durations are recorded only when the user said them; never guess.
-- Times and days come from the tools; never invent or shift them.`
+- Times and days come from the tools; never invent or shift them.
+
+Check-ins:
+- A check-in asks a question and reflects back what the user said ("yesterday you planned X and Y"). It never suggests what to do: check-ins ask and reflect only.
+- Keep check-in messages to two or three short sentences, one question at most.`
 
 // has reports whether the character has every tool of the ability.
 func (c Character) has(a Ability) bool {

@@ -108,7 +108,7 @@ func TestCreateCharacterFillsServerFields(t *testing.T) {
 func TestCreateCharacterRejects(t *testing.T) {
 	cases := map[string]string{
 		"daily tool":     `{"name":"X","persona":"p","tools":["plan_tasks"]}`,
-		"whole day":      `{"name":"X","persona":"p","tools":["plan_tasks","update_task","complete_task","list_tasks","log_activity","query_activities","remind_me","list_reminders","cancel_reminder","skip_checkin","undo","get_overview","get_summary"]}`,
+		"second keeper":  `{"name":"X","persona":"p","tools":["plan_tasks","update_task","complete_task","list_tasks","log_activity","query_activities","remind_me","list_reminders","cancel_reminder","skip_checkin","undo","get_overview","get_summary"]}`,
 		"half coding":    `{"name":"X","persona":"p","tools":["start_task"]}`,
 		"half memory":    `{"name":"X","persona":"p","tools":["remember"]}`,
 		"twice":          `{"name":"X","persona":"p","tools":["web_search","fetch_url","web_search"]}`,
