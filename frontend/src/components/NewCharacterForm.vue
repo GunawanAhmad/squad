@@ -10,7 +10,7 @@ import AvatarEditor from './AvatarEditor.vue';
 import AppButton from './AppButton.vue';
 import AppSelect from './AppSelect.vue';
 import TabBar from './TabBar.vue';
-import type { Character, CharacterDraft, JobPreset, ModelsInfo } from '../types';
+import type { Character, CharacterDraft, ModelsInfo } from '../types';
 
 // Makes a character (describe → shape the draft → save) or, with editId,
 // edits one made in the app. Both end in the same tabbed form beside a preview.
@@ -33,9 +33,8 @@ const ABILITIES = [
       'remind_me', 'list_reminders', 'cancel_reminder', 'skip_checkin', 'undo', 'get_overview', 'get_summary'],
   },
 ] as const;
-// The generate button drafts with web and memory only; the job step adds the rest.
+// The generate button drafts with web and memory only; the abilities tab adds the rest.
 const ALL_TOOLS = ABILITIES.slice(0, 2).flatMap((a) => a.tools);
-const DAY_TOOLS: readonly string[] = ABILITIES[3].tools;
 const NO_JOB = { title: '', description: '' };
 type Ability = (typeof ABILITIES)[number];
 
@@ -69,7 +68,6 @@ const error = ref('');
 
 // Every detected model; the draft's model comes from the server's default.
 const modelOptions = ref<string[]>([]);
-const presets = ref<JobPreset[]>([]);
 const shownAccent = computed(() => (draft.value ? readable(draft.value.accentColor) : ''));
 const sameName = computed(() => {
   const n = draft.value?.name.trim().toLowerCase();
@@ -83,9 +81,6 @@ const locked = (a: Ability) => !!dayKeeper.value && a === ABILITIES[3] && !has(a
 onMounted(() => {
   void api<ModelsInfo>('/api/models')
     .then((m) => { modelOptions.value = m.models.map((x) => x.id); })
-    .catch(() => {});
-  void api<JobPreset[]>('/api/jobs')
-    .then((j) => { presets.value = j; })
     .catch(() => {});
   if (props.editId) {
     void run(async () => {
@@ -101,16 +96,6 @@ const partial = (a: Ability) => has(a) && !a.tools.every((t) => draft.value!.too
 function toggleAbility(a: Ability) {
   const rest = draft.value!.tools.filter((t) => !(a.tools as readonly string[]).includes(t));
   draft.value!.tools = has(a) ? rest : [...rest, ...a.tools];
-}
-
-// A preset fills the job and switches its abilities on; keeping the day is
-// left out while another character has it, and the hint says so.
-const picked = ref('');
-const skipped = computed(() => !!dayKeeper.value && !!presets.value.find((p) => p.id === picked.value)?.tools.includes('plan_tasks'));
-function pickJob(p?: JobPreset) {
-  picked.value = p?.id ?? '';
-  draft.value!.job = p ? { title: p.title, description: p.description } : { ...NO_JOB };
-  if (p) draft.value!.tools = p.tools.filter((t) => !dayKeeper.value || !DAY_TOOLS.includes(t));
 }
 
 async function run(fn: () => Promise<void>) {
@@ -131,7 +116,7 @@ const generate = () => run(async () => {
     method: 'POST',
     body: JSON.stringify({ description: description.value.trim(), tools: ALL_TOOLS }),
   });
-  draft.value = { ...d, job: { ...NO_JOB }, avatar: randomAvatar() }; // the model can't see the parts; the user picks from pictures
+  draft.value = { ...d, job: d.job ?? { ...NO_JOB }, avatar: randomAvatar() }; // the model can't see the parts; the user picks from pictures
   tab.value = 'profile';
 });
 
@@ -365,36 +350,6 @@ async function discard() {
               <legend class="section-title">
                 Job
               </legend>
-              <div
-                class="chips"
-                role="group"
-                aria-label="Job presets"
-              >
-                <button
-                  type="button"
-                  class="chip"
-                  :aria-pressed="!draft.job.title"
-                  @click="pickJob()"
-                >
-                  No job
-                </button>
-                <button
-                  v-for="p in presets"
-                  :key="p.id"
-                  type="button"
-                  class="chip"
-                  :aria-pressed="draft.job.title === p.title"
-                  @click="pickJob(p)"
-                >
-                  {{ p.title }}
-                </button>
-              </div>
-              <p
-                v-if="skipped"
-                class="hint"
-              >
-                {{ dayKeeper?.name }} keeps your day, so it was left out.
-              </p>
               <label class="field">
                 <span class="label">Title</span>
                 <input

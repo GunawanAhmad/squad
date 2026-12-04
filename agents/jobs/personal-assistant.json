@@ -1,6 +1,0 @@
-{
-  "id": "personal-assistant",
-  "title": "Personal assistant",
-  "description": "Keeps the user's day: plans, what they actually did, and reminders. Answers anything else they ask too.",
-  "abilities": ["web", "memory", "day"]
-}

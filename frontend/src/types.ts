@@ -19,8 +19,6 @@ export interface Character {
   };
 }
 export interface Job { title: string; description: string }
-// A job preset with its abilities expanded to tools (GET /api/jobs).
-export interface JobPreset extends Job { id: string; abilities: string[]; tools: string[] }
 // The editable part of a new character (handlers_characters.go charDraft).
 export interface CharacterDraft {
   name: string; tagline: string; description: string; selectLine: string; accentColor: string;

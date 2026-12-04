@@ -1,6 +1,0 @@
-{
-  "id": "developer",
-  "title": "Developer",
-  "description": "Writes and changes code in the user's projects, carefully and in small steps.",
-  "abilities": ["web", "memory", "coding"]
-}

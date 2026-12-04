@@ -400,12 +400,6 @@ func TestLoadCompletesPartialAbility(t *testing.T) {
 	}
 }
 
-func TestExpandJobsRejectsUnknownAbility(t *testing.T) {
-	if _, err := ExpandJobs([]JobPreset{{ID: "x", Abilities: []string{"flying"}}}); err == nil {
-		t.Fatal("unknown ability accepted")
-	}
-}
-
 func TestSeedStarters(t *testing.T) {
 	ctx := context.Background()
 	_, starters := loadAgents(t)

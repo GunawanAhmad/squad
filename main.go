@@ -67,15 +67,6 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// A preset naming an unknown ability fails here, not in the form.
-	presets, err := agents.Jobs[character.JobPreset]()
-	if err != nil {
-		log.Fatal(err)
-	}
-	if _, err := character.ExpandJobs(presets); err != nil {
-		log.Fatal(err)
-	}
-
 	db, err := store.Open(context.Background(), dsn)
 	if err != nil {
 		log.Fatal(err)

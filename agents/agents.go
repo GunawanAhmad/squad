@@ -11,7 +11,7 @@ import (
 	"io/fs"
 )
 
-//go:embed builtin starters jobs
+//go:embed builtin starters
 var files embed.FS
 
 // Builtin returns the agents that are always in the roster, in file-name order.
@@ -19,9 +19,6 @@ func Builtin[T any]() ([]T, error) { return read[T]("builtin") }
 
 // Starters returns the agents saved once as custom characters, in file-name order.
 func Starters[T any]() ([]T, error) { return read[T]("starters") }
-
-// Jobs returns the job presets the character form offers, in file-name order.
-func Jobs[T any]() ([]T, error) { return read[T]("jobs") }
 
 // read is generic so this package stays free of the character package, which
 // owns the Character type and its validation.

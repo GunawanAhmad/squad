@@ -440,8 +440,8 @@ and a description of what it is for) and abilities. The four abilities are
 `coding` (`start_task`, `finish_task`) and `day` (the daily routine's tools,
 see `daily/`). An ability is all or nothing: list every tool of it or none. The
 job and each ability's instructions are added to the prompt at turn time, so
-keep them out of the persona. One character at a time keeps the day; a change of keeper takes effect from the next day (today's thread stays with the old keeper, and its reminders still fire there). Job
-presets for the form live in `agents/jobs/`.
+keep them out of the persona. One character at a time keeps the day; a change of keeper takes effect from the next day (today's thread stays with the old keeper, and its reminders still fire there). When you
+draft a character from a description, the model writes its job too.
 
 Assistant and Dev (`agents/starters/`) are added once, on start, as ordinary
 characters you can edit or delete. To ship another one, add a file to

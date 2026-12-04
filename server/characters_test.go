@@ -43,6 +43,7 @@ func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character
 
 func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	s, _ := characterServer(t, llm.FakeStep{Text: "```json\n" + `{"name":" Mara ","tagline":"Sails.","persona":"You are Mara.",
+		"job":{"title":"  ","description":"Runs the ship."},
 		"accentColor":"red","stats":[{"label":"Grit","value":14},{"label":"Discretion","value":2}],
 		"discretion":12,
 		"avatar":{"hair":"variant12","eyes":"red\"/><x>","tail":"long"}}` + "\n```"})
@@ -54,7 +55,7 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Name != "Mara" || d.AccentColor != defaultAccent || d.Discretion != 10 {
+	if d.Name != "Mara" || d.AccentColor != defaultAccent || d.Discretion != 10 || d.Job != (character.Job{}) {
 		t.Fatalf("draft not normalized: %+v", d)
 	}
 	if len(d.Stats) != 1 || d.Stats[0] != (charStat{"Grit", 10}) {
@@ -65,6 +66,18 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	}
 	if strings.Join(d.Tools, ",") != "web_search,fetch_url" || d.Model != "opencode-go/fast" {
 		t.Fatalf("tools come from the request, the model from the catalog: %v %q", d.Tools, d.Model)
+	}
+}
+
+func TestDraftCharacterKeepsGeneratedJob(t *testing.T) {
+	s, _ := characterServer(t, llm.FakeStep{Text: `{"name":"Sarah","persona":"You are Sarah.","job":{"title":" Personal assistant ","description":"Keeps the user's day in order."}}`})
+	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"sarah, my personal assistant","tools":[]}`)
+	var d charDraft
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("draft: %d %s", w.Code, w.Body)
+	}
+	if d.Job != (character.Job{Title: "Personal assistant", Description: "Keeps the user's day in order."}) {
+		t.Fatalf("job: %+v", d.Job)
 	}
 }
 
