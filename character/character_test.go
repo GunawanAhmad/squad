@@ -358,3 +358,32 @@ func TestLoadStripsOldMemoryParagraph(t *testing.T) {
 		t.Fatalf("memory instructions appear %d times:\n%s", n, system)
 	}
 }
+
+// Older characters could pick single tools; Load completes a partial web or
+// memory ability instead of dropping the character, and strips the paragraph
+// that was built from the tools it was saved with.
+func TestLoadCompletesPartialAbility(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	old := "You are Mara.\n\nYou have your own memory of this user from your own conversations: use remember for durable things they tell you about themselves."
+	spec, _ := json.Marshal(Character{ID: "mara", Name: "Mara", Model: "m", Persona: old, Context: "memory",
+		Tools: []string{"remember", "web_search"}})
+	if err := db.AddCharacter(ctx, "mara", spec); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Load(ctx, nil, nil, allTools(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := r.Get("mara")
+	if !ok {
+		t.Fatal("a character with a partial ability was dropped")
+	}
+	if c.Persona != "You are Mara." || strings.Join(c.Tools, ",") != "remember,web_search,fetch_url,forget,recall" {
+		t.Fatalf("after load: persona %q tools %v", c.Persona, c.Tools)
+	}
+	specs, err := db.Characters(ctx)
+	if err != nil || len(specs) != 1 || !strings.Contains(string(specs[0]), `"fetch_url"`) || strings.Contains(string(specs[0]), "your own memory") {
+		t.Fatalf("not re-saved: %s %v", specs, err)
+	}
+}

@@ -75,20 +75,22 @@ func Load(ctx context.Context, builtin, catalog []Character, reg *tools.Registry
 			log.Printf("characters: skipping a stored character: %v", err)
 			continue
 		}
+		// Strip before completing: the paragraph was built from the saved tools.
 		para := oldMemoryParagraph(c.Tools)
-		stripped := para != "" && strings.HasSuffix(c.Persona, para)
+		changed := para != "" && strings.HasSuffix(c.Persona, para)
 		c.Persona = strings.TrimSuffix(c.Persona, para)
+		changed = completeAbilities(&c) || changed
 		if err := r.Add(ctx, c); err != nil {
 			log.Printf("characters: skipping stored %q: %v", c.ID, err)
 			continue
 		}
-		if stripped {
+		if changed {
 			spec, err := json.Marshal(c)
 			if err == nil {
 				err = db.UpdateCharacter(ctx, c.ID, spec)
 			}
 			if err != nil {
-				log.Printf("characters: re-save %q without its memory paragraph: %v", c.ID, err)
+				log.Printf("characters: re-save cleaned-up %q: %v", c.ID, err)
 			}
 		}
 	}
@@ -323,4 +325,24 @@ func oldMemoryParagraph(list []string) string {
 		return ""
 	}
 	return "\n\nYou have your own memory of this user from your own conversations: " + strings.Join(parts, ", ") + "."
+}
+
+// completeAbilities gives an older character, which could pick single tools,
+// the rest of any web or memory ability it has part of. Characters made in
+// the app never had the coding or day tools.
+func completeAbilities(c *Character) bool {
+	changed := false
+	for _, a := range Abilities {
+		if (a.ID != "web" && a.ID != "memory") || c.has(a) ||
+			!slices.ContainsFunc(a.Tools, func(t string) bool { return slices.Contains(c.Tools, t) }) {
+			continue
+		}
+		for _, t := range a.Tools {
+			if !slices.Contains(c.Tools, t) {
+				c.Tools = append(c.Tools, t)
+			}
+		}
+		changed = true
+	}
+	return changed
 }
