@@ -79,7 +79,8 @@ onMounted(async () => {
     if (isAssistant) {
       const due = await fetchDue();
       day.value = due.day;
-      if (!await openFromURL()) await openConversationByID(due.conversationId);
+      // No thread of its own today (the day changed hands): an ordinary chat.
+      if (!await openFromURL()) await (due.conversationId ? openConversationByID(due.conversationId) : openConversation());
     } else {
       try {
         await importLegacy();
@@ -122,7 +123,7 @@ watch(() => daily.tick, async () => {
   const due = daily.due;
   if (!isAssistant || !due || !ready.value) return;
   day.value = due.day;
-  if (!pastView.value && due.conversationId !== conversationId.value) {
+  if (!pastView.value && due.conversationId && due.conversationId !== conversationId.value) {
     await openConversationByID(due.conversationId); // a new day started
   }
   await syncMessages();
@@ -299,7 +300,8 @@ async function openFromSheet(conv: Conversation) {
   try {
     if (isAssistant) {
       const today = daily.due?.conversationId ?? '';
-      pastView.value = conv.id === today ? '' : conv.day ?? conv.createdAt;
+      // An ordinary thread (from a day it changed hands) stays writable.
+      pastView.value = conv.id === today || !conv.id.startsWith('daily:') ? '' : conv.day ?? conv.createdAt;
       await openConversationByID(conv.id);
       return;
     }
@@ -347,7 +349,7 @@ async function backToToday() {
   try {
     const due = await fetchDue();
     day.value = due.day;
-    await openConversationByID(due.conversationId);
+    await (due.conversationId ? openConversationByID(due.conversationId) : openConversation());
   } catch (err) {
     errorToast(err);
   }

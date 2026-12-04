@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"squad/agents"
+	"squad/character"
 	"squad/llm"
 	"squad/llm/acp"
 	"squad/runner"
@@ -517,7 +518,7 @@ func runAdviceSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec, p
 			day := runner.LogicalDay(now, evalLoc, settings.DayStartsAt)
 			today, recent := daily.DayContext(db)(ctx, "assistant", day, now, settings)
 			cctx := runner.BuildContext(runner.ContextInput{
-				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
+				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Duties: assistantDuties, Tools: assistantTools, Daily: true},
 				Window:    40, Now: now, Settings: settings, Today: today, RecentDays: recent,
 			})
 			env := tools.Env{
@@ -682,21 +683,23 @@ func systemPrompt(ctx context.Context, db *store.Store, persona string) string {
 	}
 	today, recent := daily.DayContext(db)(ctx, "assistant", evalDay, evalNow, settings)
 	return runner.BuildContext(runner.ContextInput{
-		Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
+		Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Duties: assistantDuties, Tools: assistantTools, Daily: true},
 		Window:    40, Now: evalNow, Settings: settings, Today: today, RecentDays: recent,
 	}).System
 }
 
+// assistantDuties are the job and ability instructions the app adds after
+// the assistant's persona; loadAssistantPersona sets them.
+var assistantDuties string
+
 func loadAssistantPersona() string {
-	list, err := agents.Marketplace[struct {
-		ID      string `json:"id"`
-		Persona string `json:"persona"`
-	}]()
+	list, err := agents.Marketplace[character.Character]()
 	if err != nil {
 		fail(err.Error())
 	}
 	for _, c := range list {
 		if c.ID == "assistant" {
+			assistantDuties = c.Duties()
 			return c.Persona
 		}
 	}
@@ -916,7 +919,7 @@ func runMemorySet(client llm.Model, reg *tools.Registry, persona, model, dsn str
 				retrieved, _ = runner.Retrieve(ctx, db, "assistant", c.Turns[0], evalLoc, "Asia/Makassar", nil, embedder)
 			}
 			system := runner.BuildContext(runner.ContextInput{
-				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: append(assistantTools, memoryTools...), Daily: true},
+				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Duties: assistantDuties, Tools: append(assistantTools, memoryTools...), Daily: true},
 				Memory:    coreFactsBlock(ctx, db),
 				Window:    40, Now: evalNow, Settings: settings, Today: today, RecentDays: recent, Retrieved: retrieved,
 			}).System
@@ -1111,7 +1114,7 @@ func runGroundingSet(client llm.Model, reg *tools.Registry, specs []llm.ToolSpec
 			}
 			today, recent := daily.DayContext(db)(ctx, "assistant", evalDay, evalNow, settings)
 			cctx := runner.BuildContext(runner.ContextInput{
-				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Tools: assistantTools, Daily: true},
+				Character: runner.Character{ID: "assistant", Name: "Assistant", Persona: persona, Duties: assistantDuties, Tools: assistantTools, Daily: true},
 				Window:    40, Now: evalNow, Settings: settings, Today: today, RecentDays: recent,
 			})
 			env := tools.Env{

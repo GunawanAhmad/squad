@@ -412,3 +412,33 @@ func TestDecideWithoutDailyAgent(t *testing.T) {
 		t.Fatalf("the reminder must wait for a daily agent: %+v", r)
 	}
 }
+
+// The day changed hands mid-day: today's thread is the previous keeper's.
+// Reminders still land there; the new keeper's check-ins start tomorrow.
+func TestDecideWhenTodaysThreadIsAnotherKeepers(t *testing.T) {
+	now := local(9, 0)
+	e, st, _ := newTestEngine(t, now)
+	ctx := context.Background()
+	day := runner.LogicalDay(now, testLoc, 4*time.Hour)
+	if _, err := st.CreateConversation(ctx, store.Conversation{ID: DailyConversationID(day), CharacterID: "old-keeper", Day: &day}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddReminder(ctx, store.Reminder{Text: "call mom", RemindAt: now.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.Decide(ctx, now)
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	if plan.Checkin != "" || plan.ConversationID != "" || len(plan.Reminders) != 1 {
+		t.Fatalf("plan: %+v", plan)
+	}
+	if msgs := assistantMessages(t, st, DailyConversationID(day)); len(msgs) != 1 || msgs[0].Content != "⏰ call mom" {
+		t.Fatalf("the reminder goes into today's thread: %+v", msgs)
+	}
+	for _, kind := range []string{CheckinMorning, CheckinEvening} {
+		if s := checkinStatus(t, st, day, kind); s != "missing" {
+			t.Fatalf("%s check-in claimed for the new keeper: %s", kind, s)
+		}
+	}
+}

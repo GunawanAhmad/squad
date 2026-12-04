@@ -18,7 +18,7 @@ const props = defineProps<{ chars: Character[]; editId?: string }>();
 const emit = defineEmits<{ saved: [Character]; cancel: [] }>();
 
 // The abilities this form can switch (character.Abilities; the server enforces
-// all-or-nothing too). "Keeps your day" is not offered yet.
+// all-or-nothing too, and that only one character keeps your day).
 const ABILITIES = [
   { icon: 'globe', title: 'Looks things up online', body: 'Searches the web and reads links you share.', tools: ['web_search', 'fetch_url'] },
   {
@@ -26,10 +26,16 @@ const ABILITIES = [
     body: "Keeps notes about you across chats, checks them before saying it doesn't know, and forgets things when you ask.",
   },
   { icon: 'box', title: 'Writes code', body: 'Takes coding tasks in a project folder.', tools: ['start_task', 'finish_task'] },
+  {
+    icon: 'calendar', title: 'Keeps your day',
+    body: 'Plans your day, records what you did, sends reminders and checks in morning and evening.',
+    tools: ['plan_tasks', 'update_task', 'complete_task', 'list_tasks', 'log_activity', 'query_activities',
+      'remind_me', 'list_reminders', 'cancel_reminder', 'skip_checkin', 'undo', 'get_overview', 'get_summary'],
+  },
 ] as const;
 // The generate button drafts with web and memory only; the job step adds the rest.
 const ALL_TOOLS = ABILITIES.slice(0, 2).flatMap((a) => a.tools);
-const FORM_TOOLS: readonly string[] = ABILITIES.flatMap((a) => a.tools);
+const DAY_TOOLS: readonly string[] = ABILITIES[3].tools;
 const NO_JOB = { title: '', description: '' };
 type Ability = (typeof ABILITIES)[number];
 
@@ -70,6 +76,9 @@ const sameName = computed(() => {
   return n ? props.chars.find((c) => c.id !== props.editId && c.name.toLowerCase() === n) : undefined;
 });
 const band = computed(() => BANDS.find((b) => (draft.value?.discretion ?? 0) <= b.max));
+// Only one character keeps your day: another one that has it locks the switch.
+const dayKeeper = computed(() => props.chars.find((c) => c.daily && c.id !== props.editId));
+const locked = (a: Ability) => !!dayKeeper.value && a === ABILITIES[3] && !has(a);
 
 onMounted(() => {
   void api<ModelsInfo>('/api/models')
@@ -94,14 +103,14 @@ function toggleAbility(a: Ability) {
   draft.value!.tools = has(a) ? rest : [...rest, ...a.tools];
 }
 
-// A preset fills the job and switches its abilities on; tools this form can't
-// offer yet (keeping the day) are left out, and the hint says so.
+// A preset fills the job and switches its abilities on; keeping the day is
+// left out while another character has it, and the hint says so.
 const picked = ref('');
-const skipped = computed(() => presets.value.find((p) => p.id === picked.value)?.tools.some((t) => !FORM_TOOLS.includes(t)));
+const skipped = computed(() => !!dayKeeper.value && !!presets.value.find((p) => p.id === picked.value)?.tools.includes('plan_tasks'));
 function pickJob(p?: JobPreset) {
   picked.value = p?.id ?? '';
   draft.value!.job = p ? { title: p.title, description: p.description } : { ...NO_JOB };
-  if (p) draft.value!.tools = p.tools.filter((t) => FORM_TOOLS.includes(t));
+  if (p) draft.value!.tools = p.tools.filter((t) => !dayKeeper.value || !DAY_TOOLS.includes(t));
 }
 
 async function run(fn: () => Promise<void>) {
@@ -384,7 +393,7 @@ async function discard() {
                 v-if="skipped"
                 class="hint"
               >
-                Keeping your day can't be switched on here yet, so it was left out.
+                {{ dayKeeper?.name }} keeps your day, so it was left out.
               </p>
               <label class="field">
                 <span class="label">Title</span>
@@ -416,11 +425,16 @@ async function discard() {
                   v-if="partial(a)"
                   class="hint warn"
                 >Partly on. Switch it off and on to turn all of it on.</span>
+                <span
+                  v-if="locked(a)"
+                  class="hint"
+                >{{ dayKeeper?.name }} keeps your day. Only one character can.</span>
               </span>
               <input
                 type="checkbox"
                 role="switch"
                 :checked="has(a)"
+                :disabled="locked(a)"
                 @change="toggleAbility(a)"
               >
             </label>

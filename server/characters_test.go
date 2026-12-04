@@ -251,3 +251,21 @@ func TestCoderJobAndDutiesInPrompt(t *testing.T) {
 	}
 	check("after edit")
 }
+
+func TestCreateCharacterKeepsTheDay(t *testing.T) {
+	s, saved := characterServer(t)
+	s.roster = character.NewRoster([]character.Character{{ID: "pip", Name: "Pip", Model: "fast"}}, allTools())
+	s.roster.Save = func(_ context.Context, c character.Character) error { *saved = append(*saved, c); return nil }
+	day := `["` + strings.Join(character.DayTools, `","`) + `"]`
+	w := doJSON(t, s.handler(), "POST", "/api/characters", `{"name":"Mara","persona":"You are Mara.","tools":`+day+`}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if len(*saved) != 1 || !(*saved)[0].Daily {
+		t.Fatalf("saved: %+v", *saved)
+	}
+	w = doJSON(t, s.handler(), "POST", "/api/characters", `{"name":"Lu","persona":"You are Lu.","tools":`+day+`}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Mara") {
+		t.Fatalf("a second keeper must be refused naming the first: %d %s", w.Code, w.Body)
+	}
+}

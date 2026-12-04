@@ -116,13 +116,55 @@ func TestAssistantPersonaFitsBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	cctx := runner.BuildContext(runner.ContextInput{
-		Character: runner.Character{ID: a.ID, Name: a.Name, Persona: a.Persona},
+		Character: ToAssistant(a, "", ""),
 		Window:    10,
 		Now:       time.Date(2026, 12, 1, 9, 0, 0, 0, loc),
 		Settings:  runner.Settings{TZ: "Asia/Makassar", Loc: loc, DayStartsAt: 4 * time.Hour},
 	})
-	if strings.Contains(strings.Join(cctx.Truncated, ","), "persona") {
-		t.Fatalf("assistant persona is truncated (%d chars); raise budgetPersona or shorten it", len(a.Persona))
+	if len(cctx.Truncated) > 0 {
+		t.Fatalf("assistant prompt is truncated (%v): persona %d chars, duties %d", cctx.Truncated, len(a.Persona), len(a.Duties()))
+	}
+	// The tool-choice rules moved from the persona to the day ability: the
+	// prompt carries them exactly once, and the persona names no day tool.
+	for _, rule := range []string{"Tool choice (", "→ plan_tasks", "call get_overview or get_summary first", "call query_activities (or list_tasks) first"} {
+		if n := strings.Count(cctx.System, rule); n != 1 {
+			t.Fatalf("prompt has %q %d times, want once", rule, n)
+		}
+	}
+	for _, tool := range DayTools {
+		if strings.Contains(a.Persona, tool) {
+			t.Fatalf("persona still names the day tool %s", tool)
+		}
+	}
+	if a.Job.Title != "Personal assistant" {
+		t.Fatalf("assistant job: %+v", a.Job)
+	}
+}
+
+func TestCustomCharacterKeepsTheDay(t *testing.T) {
+	ctx := context.Background()
+	r := NewRoster([]Character{{ID: "ria", Name: "Ria", Model: "m"}}, allTools())
+	pip := Character{ID: "pip", Name: "Pip", Model: "m", Daily: true, Tools: DayTools}
+	if err := r.Add(ctx, pip); err != nil {
+		t.Fatalf("a custom character with the day ability: %v", err)
+	}
+	if c, ok := r.Daily(); !ok || c.ID != "pip" {
+		t.Fatalf("daily: %+v %v", c, ok)
+	}
+	err := r.Add(ctx, Character{ID: "mo", Name: "Mo", Model: "m", Daily: true, Tools: DayTools})
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Pip") {
+		t.Fatalf("a second keeper must be refused naming the first: %v", err)
+	}
+	// Pip hands the day back; then another can take it by an edit.
+	pip.Daily, pip.Tools = false, nil
+	if err := r.Update(ctx, pip); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Add(ctx, Character{ID: "mo", Name: "Mo", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Update(ctx, Character{ID: "mo", Name: "Mo", Model: "m", Daily: true, Tools: DayTools}); err != nil {
+		t.Fatalf("taking the day by an edit: %v", err)
 	}
 }
 
@@ -215,9 +257,10 @@ func TestInstallAndUninstallMarketplaceAgent(t *testing.T) {
 		t.Fatalf("persisted: %v", saved)
 	}
 
-	// Only shipped agents keep the day: one made in the app cannot claim it.
-	if err := r.Add(ctx, Character{ID: "pip", Name: "Pip", Model: "m", Daily: true}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("custom daily: %v", err)
+	// One keeper at a time: the error names the one who has it.
+	err := r.Add(ctx, Character{ID: "pip", Name: "Pip", Model: "m", Daily: true, Tools: DayTools})
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Assistant") {
+		t.Fatalf("second daily: %v", err)
 	}
 }
 
@@ -316,7 +359,7 @@ func TestDutiesAreJobThenAbilities(t *testing.T) {
 	if got := (Character{Tools: []string{"web_search"}}).Duties(); got != "" {
 		t.Fatalf("half an ability and no job gives no duties, got %q", got)
 	}
-	if !strings.HasPrefix(ab("memory"), "You have your own memory of this user") || ab("day") != "" {
+	if !strings.HasPrefix(ab("memory"), "You have your own memory of this user") || !strings.HasPrefix(ab("day"), "Tool choice (") {
 		t.Fatalf("instructions: memory %q, day %q", ab("memory"), ab("day"))
 	}
 	if got := ToAssistant(c, "opencode", "m").Duties; got != want {

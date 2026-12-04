@@ -85,7 +85,7 @@ type FiredReminder struct {
 // Execute should run, and whether ExecuteSummary has work.
 type Plan struct {
 	Day            time.Time
-	ConversationID string // today's daily thread; empty without a daily agent
+	ConversationID string // today's daily thread; empty without a daily agent or when it is the previous keeper's
 	Reminders      []FiredReminder
 	Checkin        string // morning | evening | ""
 	CheckinRetry   bool   // a pending/failed row is being retried
@@ -116,25 +116,24 @@ func (e *Engine) Decide(ctx context.Context, now time.Time) (Plan, error) {
 	if !ok {
 		return plan, nil
 	}
-	plan.ConversationID = DailyConversationID(day)
 	conv, err := e.Store.CreateConversation(ctx, store.Conversation{
-		ID: plan.ConversationID, CharacterID: char.ID, Day: &day,
+		ID: DailyConversationID(day), CharacterID: char.ID, Day: &day,
 	})
 	if err != nil {
 		return plan, err
 	}
-	if conv.CharacterID != char.ID {
-		return plan, fmt.Errorf("conversation %s belongs to character %s", conv.ID, conv.CharacterID)
-	}
-	if plan.Reminders, err = e.fireReminders(ctx, now, set, plan.ConversationID); err != nil {
-		return plan, err
-	}
-	plan.Checkin, plan.CheckinRetry, err = e.pickCheckin(ctx, char.ID, day, now, set)
-	if err != nil {
+	if plan.Reminders, err = e.fireReminders(ctx, now, set, conv.ID); err != nil {
 		return plan, err
 	}
 	plan.Summary = e.summaryNeeded(ctx, day, set)
-	return plan, nil
+	// The day changed hands today: the thread stays the previous keeper's and
+	// the new keeper's check-ins start tomorrow.
+	if conv.CharacterID != char.ID {
+		return plan, nil
+	}
+	plan.ConversationID = conv.ID
+	plan.Checkin, plan.CheckinRetry, err = e.pickCheckin(ctx, char.ID, day, now, set)
+	return plan, err
 }
 
 // DailyConversationID is the one thread per logical day (D5).

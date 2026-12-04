@@ -224,14 +224,18 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// The daily agent has one thread per day (D5); "new chat" means today's.
+	// When the day changed hands today the thread is the previous keeper's,
+	// so the new keeper gets an ordinary thread until tomorrow.
 	if c.Daily {
 		conv, err := s.dailyConversation(r.Context(), c)
 		if err != nil {
 			serverError(w, "open today's thread", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, conversationJSON(conv))
-		return
+		if conv.CharacterID == c.ID {
+			writeJSON(w, http.StatusOK, conversationJSON(conv))
+			return
+		}
 	}
 
 	conv, err := s.db.CreateConversation(r.Context(), store.Conversation{

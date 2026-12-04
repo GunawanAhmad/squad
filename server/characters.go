@@ -332,12 +332,12 @@ func (s *Server) buildCharacter(ctx context.Context, d charDraft) (character.Cha
 	return character.Character{
 		ID: s.freeID(d.Name), Name: d.Name, UI: ui,
 		Persona: d.Persona, Job: d.Job, Provider: provider, Model: model,
-		Tools: d.Tools, Coding: slices.Contains(d.Tools, "start_task"), Context: "memory", Discretion: &discretion,
+		Tools: d.Tools, Coding: slices.Contains(d.Tools, "start_task"), Daily: slices.Contains(d.Tools, "plan_tasks"), Context: "memory", Discretion: &discretion,
 	}, nil
 }
 
 // checkPersonaTools allows what a character made in the app may have: whole
-// web, memory and coding abilities. The day stays the shipped assistant's.
+// abilities. Validate keeps the day to one character.
 func checkPersonaTools(list []string) error {
 	seen := map[string]bool{}
 	for _, t := range list {
@@ -355,9 +355,6 @@ func checkPersonaTools(list []string) error {
 		}
 		if n == 0 {
 			continue
-		}
-		if a.ID == "day" {
-			return fmt.Errorf("the %q ability is not available to new characters", a.Title)
 		}
 		if n < len(a.Tools) {
 			return fmt.Errorf("the %q ability needs all of %s", a.Title, strings.Join(a.Tools, ", "))

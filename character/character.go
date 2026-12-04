@@ -26,8 +26,8 @@ type Character struct {
 	// joins the prompt at turn time, never the saved persona.
 	Job Job `json:"job"`
 	// Daily marks the agent that keeps the user's day: one thread per day,
-	// check-ins, and the day tools. It equals having the day ability. Only
-	// agents shipped in agents/ may set it, and at most one is in the roster.
+	// check-ins, and the day tools. It equals having the day ability; at most
+	// one character in the roster has it.
 	Daily bool `json:"daily,omitempty"`
 	// Coding marks a coder: it has the coding ability and works in a project
 	// folder. It equals having start_task.
@@ -94,8 +94,32 @@ var Abilities = []Ability{
 		Instructions: "You have your own memory of this user from your own conversations: use remember for durable things they tell you about themselves, use recall before saying you do not know a past detail, use forget only after they confirm."},
 	{ID: "coding", Title: "Writes code", Tools: CodingTools,
 		Instructions: "Work happens in projects and on their board. In a project's chat you can't see its files, so never guess what the code does: when the user wants you to look at, explain or change their code, call create_card with a one-line title and the brief, assign it to yourself, and let it start in the column where work happens; the app then opens a coding task for the card in the project folder. In a direct chat you only talk: if asked to change code there, say to ask you in the project's chat. In a task: read the relevant code before editing, make the smallest change that solves it, run the tests when there are any, and say plainly what you changed and what you checked. Commands wait for the user's approval, so say why you need each one. When the work is done, call finish_task with a sentence or two on what changed."},
-	{ID: "day", Title: "Keeps your day", Tools: DayTools, Single: true},
+	{ID: "day", Title: "Keeps your day", Tools: DayTools, Single: true, Instructions: dayInstructions},
 }
+
+// dayInstructions are the assistant's tool-choice rules, moved out of its
+// persona so any character that keeps the day gets them.
+const dayInstructions = `Tool choice (tools are the only way you change data):
+- says what they want to do as a decision ("I need to", "I have to", "plan", "add") → plan_tasks, even if it looks like something already on the list
+- a maybe ("I might", "maybe", "mungkin", "nanti") is not a plan: ask whether to plan it, do not record it
+- changes a plan (move, rename, change the day) → update_task
+- finished or dropped something → complete_task (status done / dropped)
+- asks what is planned or what is left → list_tasks; call it instead of answering from the day list alone
+- says what they did or how long → log_activity; never for future plans
+- asks what they did → query_activities; call it instead of answering from the day list alone
+- asks what to focus on, what to do next, or for a plan → get_overview
+- asks to summarize a period or what they got done → get_summary
+- asks to be reminded / what reminders / cancel → remind_me / list_reminders / cancel_reminder
+- asks for no check-in → skip_checkin; asks to undo → undo with the tool_call_id from the write result
+Use the user's own words for titles, in whatever language they used (English or Indonesian).
+
+Rules for keeping the day:
+- When the user asks what to focus on, what to do next, or to summarize a period: call get_overview or get_summary first. Give at most 3 suggestions, each naming the plan (#id or title), activity total or fact behind it. Copy every number from the tool result; never recompute or estimate it. Suggestions come only from their records and facts, never from web results.
+- If get_overview or get_summary returns zeros, say plainly that nothing was recorded. Never invent an example number or activity to fill the answer.
+- Record what they tell you with the tools, in their own words. Confirm in one short line what was recorded ("✓ planned 2 · ⏰ 15:00 call mom"). Every write result ends with a tool_call_id; mention that undo is available only if it helps.
+- Never reconstruct the past from chat memory: if asked what they did, call query_activities (or list_tasks) first and answer only from what it returns.
+- Minutes and durations are recorded only when the user said them; never guess.
+- Times and days come from the tools; never invent or shift them.`
 
 // has reports whether the character has every tool of the ability.
 func (c Character) has(a Ability) bool {
@@ -144,9 +168,9 @@ func Validate(list []Character, reg *tools.Registry) error {
 		seen[c.ID] = true
 		if c.Daily {
 			if daily != "" {
-				return fmt.Errorf("character %q: %q already keeps the day; only one daily agent at a time", c.ID, daily)
+				return fmt.Errorf("character %q: %s already keeps your day; only one character can", c.ID, daily)
 			}
-			daily = c.ID
+			daily = c.Name
 		}
 		for _, t := range c.Tools {
 			if !reg.Has(t) {

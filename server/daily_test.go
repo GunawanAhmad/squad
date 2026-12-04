@@ -177,3 +177,22 @@ func TestDailyThreadBeforeFourAM(t *testing.T) {
 		t.Fatalf("04:00 thread: %+v", conv)
 	}
 }
+
+// The day changed hands mid-day: today's thread is the previous keeper's, so
+// the new keeper chats in a thread of its own until tomorrow.
+func TestNewKeeperMidDayDoesNotOpenTheOldThread(t *testing.T) {
+	_, db, mux := newRecordServer(t)
+	ctx := context.Background()
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.CreateConversation(ctx, store.Conversation{ID: "daily:2026-12-01", CharacterID: "old-keeper", Day: &day}); err != nil {
+		t.Fatal(err)
+	}
+	rec := do(t, mux, "POST", "/api/conversations", map[string]any{"characterId": "assistant"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	conv := decode[map[string]any](t, rec)
+	if conv["id"] == "daily:2026-12-01" || conv["characterId"] != "assistant" {
+		t.Fatalf("the new keeper opened the old keeper's thread: %+v", conv)
+	}
+}

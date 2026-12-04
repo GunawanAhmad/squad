@@ -230,9 +230,6 @@ func (r *Roster) Uninstall(ctx context.Context, id string) error {
 func (r *Roster) Add(ctx context.Context, c Character) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c.Daily {
-		return fmt.Errorf("%w: only agents shipped in agents/ can keep the day", ErrInvalid)
-	}
 	if r.retired[c.ID] {
 		return fmt.Errorf("%w: id %q belonged to a deleted character", ErrInvalid, c.ID)
 	}
@@ -259,9 +256,6 @@ func (r *Roster) Update(ctx context.Context, c Character) error {
 	}
 	if !r.custom[c.ID] {
 		return ErrBuiltIn
-	}
-	if c.Daily {
-		return fmt.Errorf("%w: only agents shipped in agents/ can keep the day", ErrInvalid)
 	}
 	next := slices.Clone(r.list)
 	next[i] = c
