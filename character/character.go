@@ -219,3 +219,36 @@ func ResolveModel(c Character, requested string, available []string, defaultMode
 	p, model := llm.SplitChoice(choice)
 	return string(p), model, nil
 }
+
+// JobPreset is a shipped job the character form can fill in: a title, a
+// description and the abilities that usually go with it.
+type JobPreset struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Abilities   []string `json:"abilities"`
+}
+
+// JobView is a preset with its abilities expanded to tools.
+type JobView struct {
+	JobPreset
+	Tools []string `json:"tools"`
+}
+
+// ExpandJobs resolves each preset's abilities to tools, in table order, and
+// fails on an unknown ability id.
+func ExpandJobs(presets []JobPreset) ([]JobView, error) {
+	out := make([]JobView, 0, len(presets))
+	for _, p := range presets {
+		v := JobView{JobPreset: p, Tools: []string{}}
+		for _, id := range p.Abilities {
+			i := slices.IndexFunc(Abilities, func(a Ability) bool { return a.ID == id })
+			if i < 0 {
+				return nil, fmt.Errorf("job %q: unknown ability %q", p.ID, id)
+			}
+			v.Tools = append(v.Tools, Abilities[i].Tools...)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}

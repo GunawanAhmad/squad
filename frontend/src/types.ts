@@ -12,18 +12,22 @@ export interface Character {
   marketplace: boolean; // installed from the marketplace: can be uninstalled
   daily: boolean; // keeps the day: daily thread, check-ins, Today panel
   coding?: boolean; // a coder: takes coding tasks in a project folder
+  job?: Job;
   ui: {
     tagline: string; description: string; accentColor: string; selectLine: string;
     avatar?: Avatar; // the Notionists face; a stable one is derived from the id when missing
     stats: { label: string; value: number }[]; // value out of 10
   };
 }
+export interface Job { title: string; description: string }
+// A job preset with its abilities expanded to tools (GET /api/jobs).
+export interface JobPreset extends Job { id: string; abilities: string[]; tools: string[] }
 // A marketplace listing (marketplace.go).
 export type MarketAgent = Character & { installed: boolean };
 // The editable part of a new character (handlers_characters.go charDraft).
 export interface CharacterDraft {
   name: string; tagline: string; description: string; selectLine: string; accentColor: string;
-  persona: string; discretion: number; tools: string[]; model: string;
+  persona: string; job: Job; discretion: number; tools: string[]; model: string;
   stats: { label: string; value: number }[];
   avatar: Avatar;
 }

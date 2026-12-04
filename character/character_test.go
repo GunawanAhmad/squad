@@ -387,3 +387,9 @@ func TestLoadCompletesPartialAbility(t *testing.T) {
 		t.Fatalf("not re-saved: %s %v", specs, err)
 	}
 }
+
+func TestExpandJobsRejectsUnknownAbility(t *testing.T) {
+	if _, err := ExpandJobs([]JobPreset{{ID: "x", Abilities: []string{"flying"}}}); err == nil {
+		t.Fatal("unknown ability accepted")
+	}
+}

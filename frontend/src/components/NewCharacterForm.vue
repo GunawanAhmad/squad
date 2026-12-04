@@ -10,23 +10,27 @@ import AvatarEditor from './AvatarEditor.vue';
 import AppButton from './AppButton.vue';
 import AppSelect from './AppSelect.vue';
 import TabBar from './TabBar.vue';
-import type { Character, CharacterDraft, ModelsInfo } from '../types';
+import type { Character, CharacterDraft, JobPreset, ModelsInfo } from '../types';
 
 // Makes a character (describe → shape the draft → save) or, with editId,
 // edits one made in the app. Both end in the same tabbed form beside a preview.
 const props = defineProps<{ chars: Character[]; editId?: string }>();
 const emit = defineEmits<{ saved: [Character]; cancel: [] }>();
 
-// The tools any non-assistant character may have, as two abilities
-// (character.WebTools and character.MemoryTools; the server enforces it too).
+// The abilities this form can switch (character.Abilities; the server enforces
+// all-or-nothing too). "Keeps your day" is not offered yet.
 const ABILITIES = [
   { icon: 'globe', title: 'Looks things up online', body: 'Searches the web and reads links you share.', tools: ['web_search', 'fetch_url'] },
   {
     icon: 'memory', title: 'Remembers you', tools: ['remember', 'recall', 'forget'],
     body: "Keeps notes about you across chats, checks them before saying it doesn't know, and forgets things when you ask.",
   },
+  { icon: 'box', title: 'Writes code', body: 'Takes coding tasks in a project folder.', tools: ['start_task', 'finish_task'] },
 ] as const;
-const ALL_TOOLS = ABILITIES.flatMap((a) => a.tools);
+// The generate button drafts with web and memory only; the job step adds the rest.
+const ALL_TOOLS = ABILITIES.slice(0, 2).flatMap((a) => a.tools);
+const FORM_TOOLS: readonly string[] = ABILITIES.flatMap((a) => a.tools);
+const NO_JOB = { title: '', description: '' };
 type Ability = (typeof ABILITIES)[number];
 
 // The three bands discretionBand describes; a click writes the band's middle.
@@ -59,6 +63,7 @@ const error = ref('');
 
 // Every detected model; the draft's model comes from the server's default.
 const modelOptions = ref<string[]>([]);
+const presets = ref<JobPreset[]>([]);
 const shownAccent = computed(() => (draft.value ? readable(draft.value.accentColor) : ''));
 const sameName = computed(() => {
   const n = draft.value?.name.trim().toLowerCase();
@@ -70,10 +75,13 @@ onMounted(() => {
   void api<ModelsInfo>('/api/models')
     .then((m) => { modelOptions.value = m.models.map((x) => x.id); })
     .catch(() => {});
+  void api<JobPreset[]>('/api/jobs')
+    .then((j) => { presets.value = j; })
+    .catch(() => {});
   if (props.editId) {
     void run(async () => {
       const d = await api<CharacterDraft>(`/api/characters/${encodeURIComponent(props.editId!)}/draft`);
-      draft.value = { ...d, avatar: normalizeAvatar(d.avatar, avatarFor(props.editId!)) };
+      draft.value = { ...d, job: d.job ?? { ...NO_JOB }, avatar: normalizeAvatar(d.avatar, avatarFor(props.editId!)) };
     });
   }
 });
@@ -84,6 +92,16 @@ const partial = (a: Ability) => has(a) && !a.tools.every((t) => draft.value!.too
 function toggleAbility(a: Ability) {
   const rest = draft.value!.tools.filter((t) => !(a.tools as readonly string[]).includes(t));
   draft.value!.tools = has(a) ? rest : [...rest, ...a.tools];
+}
+
+// A preset fills the job and switches its abilities on; tools this form can't
+// offer yet (keeping the day) are left out, and the hint says so.
+const picked = ref('');
+const skipped = computed(() => presets.value.find((p) => p.id === picked.value)?.tools.some((t) => !FORM_TOOLS.includes(t)));
+function pickJob(p?: JobPreset) {
+  picked.value = p?.id ?? '';
+  draft.value!.job = p ? { title: p.title, description: p.description } : { ...NO_JOB };
+  if (p) draft.value!.tools = p.tools.filter((t) => FORM_TOOLS.includes(t));
 }
 
 async function run(fn: () => Promise<void>) {
@@ -104,7 +122,7 @@ const generate = () => run(async () => {
     method: 'POST',
     body: JSON.stringify({ description: description.value.trim(), tools: ALL_TOOLS }),
   });
-  draft.value = { ...d, avatar: randomAvatar() }; // the model can't see the parts; the user picks from pictures
+  draft.value = { ...d, job: { ...NO_JOB }, avatar: randomAvatar() }; // the model can't see the parts; the user picks from pictures
   tab.value = 'profile';
 });
 
@@ -334,6 +352,57 @@ async function discard() {
             class="stack"
             :aria-labelledby="`${id}-tab-abilities`"
           >
+            <fieldset class="group">
+              <legend class="section-title">
+                Job
+              </legend>
+              <div
+                class="chips"
+                role="group"
+                aria-label="Job presets"
+              >
+                <button
+                  type="button"
+                  class="chip"
+                  :aria-pressed="!picked"
+                  @click="pickJob()"
+                >
+                  No job
+                </button>
+                <button
+                  v-for="p in presets"
+                  :key="p.id"
+                  type="button"
+                  class="chip"
+                  :aria-pressed="picked === p.id"
+                  @click="pickJob(p)"
+                >
+                  {{ p.title }}
+                </button>
+              </div>
+              <p
+                v-if="skipped"
+                class="hint"
+              >
+                Keeping your day can't be switched on here yet, so it was left out.
+              </p>
+              <label class="field">
+                <span class="label">Title</span>
+                <input
+                  v-model="draft.job.title"
+                  type="text"
+                  maxlength="60"
+                >
+              </label>
+              <label class="field">
+                <span class="label">What it does <span class="muted">· added to its instructions for you</span></span>
+                <textarea
+                  v-model="draft.job.description"
+                  rows="3"
+                  maxlength="600"
+                />
+              </label>
+            </fieldset>
             <label
               v-for="a in ABILITIES"
               :key="a.icon"

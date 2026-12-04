@@ -11,7 +11,7 @@ import (
 	"io/fs"
 )
 
-//go:embed builtin marketplace
+//go:embed builtin marketplace jobs
 var files embed.FS
 
 // Builtin returns the agents that are always in the roster, in file-name order.
@@ -19,6 +19,9 @@ func Builtin[T any]() ([]T, error) { return read[T]("builtin") }
 
 // Marketplace returns the agents that can be installed, in file-name order.
 func Marketplace[T any]() ([]T, error) { return read[T]("marketplace") }
+
+// Jobs returns the job presets the character form offers, in file-name order.
+func Jobs[T any]() ([]T, error) { return read[T]("jobs") }
 
 // read is generic so this package stays free of the character package, which
 // owns the Character type and its validation.

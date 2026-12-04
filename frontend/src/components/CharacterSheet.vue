@@ -130,6 +130,12 @@ async function uninstall() {
           {{ c.ui.tagline }}
         </p>
         <p
+          v-if="c.job?.title"
+          class="muted"
+        >
+          {{ c.job.title }}
+        </p>
+        <p
           v-if="c.ui.description"
           class="muted"
         >
@@ -145,6 +151,10 @@ async function uninstall() {
     </blockquote>
 
     <dl class="facts">
+      <template v-if="c.job?.description">
+        <dt>Job</dt>
+        <dd>{{ c.job.description }}</dd>
+      </template>
       <dt>Model</dt>
       <dd>{{ c.effectiveModel }}<span v-if="c.effectiveModel !== c.model"> (own model {{ c.model }} isn't available)</span></dd>
       <dt>Discretion in rooms</dt>

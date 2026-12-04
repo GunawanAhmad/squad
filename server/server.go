@@ -135,6 +135,7 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/characters/{id}/draft", s.handleCharacterDraft)
 	mux.HandleFunc("PATCH /api/characters/{id}", s.handleUpdateCharacter)
 	mux.HandleFunc("DELETE /api/characters/{id}", s.handleDeleteCharacter)
+	mux.HandleFunc("GET /api/jobs", s.handleJobs)
 	mux.HandleFunc("GET /api/marketplace", s.handleMarketplace)
 	mux.HandleFunc("POST /api/marketplace/{id}", s.handleInstallAgent)
 	mux.HandleFunc("DELETE /api/marketplace/{id}", s.handleUninstallAgent)
