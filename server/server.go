@@ -203,7 +203,7 @@ func (s *Server) publicCharacter(c character.Character, available []string, defa
 		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model),
 		"effectiveModel": character.Choice(provider, model),
 		"discretion":     character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
-		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily, "coding": c.Coding,
+		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily, "coding": c.Coding, "job": c.Job,
 	}
 }
 

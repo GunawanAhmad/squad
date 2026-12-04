@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"squad/character"
+	"squad/coding"
 	"squad/llm"
 	"squad/llm/acp"
 	"squad/runner"
@@ -32,7 +33,7 @@ func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character
 		Available: func() []string { return catalog.Snapshot().IDs() },
 	})
 	r := character.NewRoster([]character.Character{
-		{ID: "assistant", Name: "Assistant", Model: "fast", Tools: []string{"plan_tasks"}, Daily: true},
+		{ID: "assistant", Name: "Assistant", Model: "fast", Tools: character.DayTools, Daily: true},
 		{ID: "pip", Name: "Pip", Model: "fast"},
 	}, allTools())
 	var saved []character.Character
@@ -45,7 +46,7 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 		"accentColor":"red","stats":[{"label":"Grit","value":14},{"label":"Discretion","value":2}],
 		"discretion":12,
 		"avatar":{"hair":"variant12","eyes":"red\"/><x>","tail":"long"}}` + "\n```"})
-	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"an old sea captain","tools":["web_search","recall"]}`)
+	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"an old sea captain","tools":["web_search","fetch_url"]}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("draft: %d %s", w.Code, w.Body)
 	}
@@ -62,7 +63,7 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	if len(d.Avatar) != 1 || d.Avatar["hair"] != "variant12" {
 		t.Fatalf("avatar: only known parts with plain values survive: %+v", d.Avatar)
 	}
-	if strings.Join(d.Tools, ",") != "web_search,recall" || d.Model != "opencode-go/fast" {
+	if strings.Join(d.Tools, ",") != "web_search,fetch_url" || d.Model != "opencode-go/fast" {
 		t.Fatalf("tools come from the request, the model from the catalog: %v %q", d.Tools, d.Model)
 	}
 }
@@ -78,7 +79,7 @@ func TestDraftCharacterRefusesDailyTools(t *testing.T) {
 func TestCreateCharacterFillsServerFields(t *testing.T) {
 	s, saved := characterServer(t)
 	h := s.handler()
-	body := `{"name":"Pip","persona":"You are another Pip.","discretion":3,"tools":["web_search","remember","recall"],"model":"claude/opus","stats":[{"label":"Wit","value":7}]}`
+	body := `{"name":"Pip","persona":"You are another Pip.","discretion":3,"tools":["web_search","fetch_url","remember","recall","forget"],"model":"claude/opus","stats":[{"label":"Wit","value":7}]}`
 	w := doJSON(t, h, "POST", "/api/characters", body)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
@@ -90,8 +91,8 @@ func TestCreateCharacterFillsServerFields(t *testing.T) {
 	if c.ID != "pip-2" || c.Provider != "claude" || c.Model != "opus" || c.Context != "memory" || character.DiscretionOf(c) != 3 {
 		t.Fatalf("server fields: %+v", c)
 	}
-	if !strings.HasPrefix(c.Persona, "You are another Pip.") || !strings.Contains(c.Persona, "use remember") || strings.Contains(c.Persona, "use forget") {
-		t.Fatalf("persona memory paragraph follows the chosen tools: %q", c.Persona)
+	if c.Persona != "You are another Pip." || c.Coding {
+		t.Fatalf("ability instructions join at turn time, not in the saved persona: %q (coding %v)", c.Persona, c.Coding)
 	}
 	if !strings.Contains(string(c.UI), `{"label":"Discretion","value":3}`) || !strings.Contains(string(c.UI), `"avatar":null`) {
 		t.Fatalf("ui stats: %s", c.UI)
@@ -107,6 +108,11 @@ func TestCreateCharacterFillsServerFields(t *testing.T) {
 func TestCreateCharacterRejects(t *testing.T) {
 	cases := map[string]string{
 		"daily tool":     `{"name":"X","persona":"p","tools":["plan_tasks"]}`,
+		"whole day":      `{"name":"X","persona":"p","tools":["plan_tasks","update_task","complete_task","list_tasks","log_activity","query_activities","remind_me","list_reminders","cancel_reminder","skip_checkin","undo","get_overview","get_summary"]}`,
+		"half coding":    `{"name":"X","persona":"p","tools":["start_task"]}`,
+		"half memory":    `{"name":"X","persona":"p","tools":["remember"]}`,
+		"twice":          `{"name":"X","persona":"p","tools":["web_search","fetch_url","web_search"]}`,
+		"long job":       `{"name":"X","persona":"p","job":{"title":"` + strings.Repeat("j", 61) + `"}}`,
 		"no persona":     `{"name":"X","persona":"  "}`,
 		"no name":        `{"name":"","persona":"p"}`,
 		"bad discretion": `{"name":"X","persona":"p","discretion":11}`,
@@ -148,7 +154,7 @@ func TestCreateCharacterSaveFailureKeepsRosterUnchanged(t *testing.T) {
 func TestEditAndDeleteCustomCharacter(t *testing.T) {
 	s, _ := characterServer(t)
 	h := s.handler()
-	w := doJSON(t, h, "POST", "/api/characters", `{"name":"Mara","persona":"You are Mara.","tools":["remember"],"discretion":3,"accentColor":"#e8b44a"}`)
+	w := doJSON(t, h, "POST", "/api/characters", `{"name":"Mara","persona":"You are Mara.","tools":["remember","recall","forget"],"discretion":3,"accentColor":"#e8b44a"}`)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
@@ -172,7 +178,7 @@ func TestEditAndDeleteCustomCharacter(t *testing.T) {
 		t.Fatalf("update: %d %s", w.Code, w.Body)
 	}
 	c, _ := s.roster.Get("mara")
-	if c.Name != "Mara II" || character.DiscretionOf(c) != 8 || !strings.HasPrefix(c.Persona, "You are Mara.\n\n") {
+	if c.Name != "Mara II" || character.DiscretionOf(c) != 8 || c.Persona != "You are Mara." {
 		t.Fatalf("updated: %+v", c)
 	}
 
@@ -203,5 +209,45 @@ func TestEditAndDeleteCustomCharacter(t *testing.T) {
 func allTools() *tools.Registry {
 	r := tools.New()
 	daily.Register(r)
+	coding.Register(r)
 	return r
+}
+
+// A coder made in the app: its job and ability instructions reach the prompt
+// once, after the persona, and an edit through the form keeps it that way.
+func TestCoderJobAndDutiesInPrompt(t *testing.T) {
+	s, saved := characterServer(t)
+	h := s.handler()
+	w := doJSON(t, h, "POST", "/api/characters", `{"name":"Kit","persona":"You are Kit.","job":{"title":" Developer ","description":"Writes code."},"tools":["remember","recall","forget","start_task","finish_task"]}`)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"job":{"title":"Developer","description":"Writes code."}`) {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if c := (*saved)[0]; !c.Coding || c.Persona != "You are Kit." {
+		t.Fatalf("saved: coding %v persona %q", c.Coding, c.Persona)
+	}
+	check := func(when string) {
+		t.Helper()
+		c, _ := s.roster.Get("kit")
+		system := runner.BuildContext(runner.ContextInput{Character: character.ToAssistant(c, "opencode", "m"), Window: 1}).System
+		for _, want := range []string{"Your job: Developer. Writes code.", "You have your own memory of this user", "create_card"} {
+			if n := strings.Count(system, want); n != 1 {
+				t.Fatalf("%s: %q appears %d times:\n%s", when, want, n, system)
+			}
+		}
+		if !strings.HasPrefix(system, "You are Kit.\n\nYour job:") {
+			t.Fatalf("%s: duties must follow the persona:\n%s", when, system)
+		}
+	}
+	check("after create")
+
+	w = doJSON(t, h, "GET", "/api/characters/kit/draft", "")
+	var d charDraft
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.Job.Title != "Developer" {
+		t.Fatalf("draft: %d %s", w.Code, w.Body)
+	}
+	body, _ := json.Marshal(d)
+	if w := doJSON(t, h, "PATCH", "/api/characters/kit", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", w.Code, w.Body)
+	}
+	check("after edit")
 }

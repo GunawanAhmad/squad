@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 
 	"squad/store"
@@ -74,8 +75,21 @@ func Load(ctx context.Context, builtin, catalog []Character, reg *tools.Registry
 			log.Printf("characters: skipping a stored character: %v", err)
 			continue
 		}
+		para := oldMemoryParagraph(c.Tools)
+		stripped := para != "" && strings.HasSuffix(c.Persona, para)
+		c.Persona = strings.TrimSuffix(c.Persona, para)
 		if err := r.Add(ctx, c); err != nil {
 			log.Printf("characters: skipping stored %q: %v", c.ID, err)
+			continue
+		}
+		if stripped {
+			spec, err := json.Marshal(c)
+			if err == nil {
+				err = db.UpdateCharacter(ctx, c.ID, spec)
+			}
+			if err != nil {
+				log.Printf("characters: re-save %q without its memory paragraph: %v", c.ID, err)
+			}
 		}
 	}
 	retired, err := db.RetiredCharacterIDs(ctx)
@@ -289,4 +303,24 @@ func (r *Roster) Remove(ctx context.Context, id string) error {
 func (r *Roster) MemoryEnabled(charID string) bool {
 	c, ok := r.Get(charID)
 	return ok && c.Context != "none"
+}
+
+// oldMemoryParagraph is the memory paragraph characters made in the app used
+// to save at the end of their persona, built the way it was. The memory
+// ability's instructions replace it at turn time.
+func oldMemoryParagraph(list []string) string {
+	var parts []string
+	if slices.Contains(list, "remember") {
+		parts = append(parts, "use remember for durable things they tell you about themselves")
+	}
+	if slices.Contains(list, "recall") {
+		parts = append(parts, "use recall before saying you do not know a past detail")
+	}
+	if slices.Contains(list, "forget") {
+		parts = append(parts, "use forget only after they confirm")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\n\nYou have your own memory of this user from your own conversations: " + strings.Join(parts, ", ") + "."
 }

@@ -27,7 +27,7 @@ func newRecordServer(t *testing.T) (*Server, *store.Store, *http.ServeMux) {
 	t.Helper()
 	db := storetest.New(t)
 	s := &Server{
-		roster: character.NewRoster([]character.Character{{ID: "assistant", Name: "Assistant", Daily: true}}, tools.New()),
+		roster: character.NewRoster([]character.Character{{ID: "assistant", Name: "Assistant", Daily: true, Tools: character.DayTools}}, allTools()),
 		db:     db, records: db, now: func() time.Time { return testNow },
 		memoryDir: t.TempDir(),
 	}

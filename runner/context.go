@@ -17,6 +17,7 @@ const DefaultWindow = 40
 const (
 	MaxSystemChars  = 16000
 	budgetPersona   = 4000
+	budgetDuties    = 4500
 	budgetMemory    = 3000
 	budgetToday     = 3000
 	budgetDigest    = 2000
@@ -35,7 +36,10 @@ type Character struct {
 	Provider string
 	Model    string
 	Persona  string
-	Tools    []string
+	// Duties are the job and the instructions of the character's abilities,
+	// rendered by the character package; they follow the persona.
+	Duties string
+	Tools  []string
 	// Context is "memory" (profile.md + the character's own facts and
 	// pre-retrieval) or "none". Every agent has its own memory; none is shared.
 	Context string
@@ -119,6 +123,10 @@ func BuildContext(in ContextInput) Context {
 
 	system := fit("persona", strings.TrimSpace(char.Persona), budgetPersona)
 	sections = append(sections, "persona")
+	if char.Duties != "" {
+		system += fit("duties", "\n\n"+char.Duties, budgetDuties)
+		sections = append(sections, "duties")
+	}
 	if strings.TrimSpace(memory) != "" {
 		system += fit("memory", "\n\n"+memory, budgetMemory)
 		sections = append(sections, "memory")

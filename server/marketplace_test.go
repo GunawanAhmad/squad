@@ -12,7 +12,7 @@ import (
 
 func TestMarketplaceInstallAndUninstall(t *testing.T) {
 	s, _ := characterServer(t)
-	daily := character.Character{ID: "helper", Name: "Helper", Model: "fast", Daily: true, Tools: []string{"plan_tasks"}}
+	daily := character.Character{ID: "helper", Name: "Helper", Model: "fast", Daily: true, Tools: character.DayTools}
 	s.roster = character.NewRoster([]character.Character{{ID: "pip", Name: "Pip", Model: "fast"}}, allTools(), daily)
 	h := s.handler()
 

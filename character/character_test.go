@@ -2,6 +2,7 @@ package character
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"squad/coding"
 	"squad/daily"
@@ -11,6 +12,7 @@ import (
 
 	"squad/agents"
 	"squad/runner"
+	"squad/store/storetest"
 	"squad/tools"
 )
 
@@ -58,9 +60,9 @@ func TestShippedAgentsAreValid(t *testing.T) {
 func TestCharactersConfigRejectsBadTools(t *testing.T) {
 	base := func() []Character {
 		return []Character{
-			{ID: "assistant", Name: "A", Model: "m", Daily: true, Tools: []string{"plan_tasks"}},
+			{ID: "assistant", Name: "A", Model: "m", Daily: true, Tools: DayTools},
 			// Personas may read the web and keep their own memory.
-			{ID: "ria", Name: "R", Model: "m", Context: "memory", Tools: []string{"web_search", "remember", "forget", "recall"}},
+			{ID: "ria", Name: "R", Model: "m", Context: "memory", Tools: []string{"web_search", "fetch_url", "remember", "forget", "recall"}},
 		}
 	}
 	if err := Validate(base(), allTools()); err != nil {
@@ -70,6 +72,14 @@ func TestCharactersConfigRejectsBadTools(t *testing.T) {
 	cases := map[string]func([]Character){
 		"persona domain tool": func(l []Character) { l[1].Tools = append(l[1].Tools, "plan_tasks") },
 		"unknown tool":        func(l []Character) { l[1].Tools = []string{"nope"} },
+		"tool in no ability":  func(l []Character) { l[1].Tools = append(l[1].Tools, "create_card") },
+		"half an ability":     func(l []Character) { l[1].Tools = []string{"web_search"} },
+		"half the day":        func(l []Character) { l[0].Tools = DayTools[:len(DayTools)-1] },
+		"daily without day":   func(l []Character) { l[0].Tools = nil },
+		"day without daily":   func(l []Character) { l[1].Tools = append(l[1].Tools, DayTools...) },
+		"long job title":      func(l []Character) { l[1].Job.Title = strings.Repeat("j", 61) },
+		"long job":            func(l []Character) { l[1].Job = Job{Title: "Researcher", Description: strings.Repeat("d", 601)} },
+		"job without title":   func(l []Character) { l[1].Job.Description = "Looks things up." },
 		"bad context":         func(l []Character) { l[1].Context = "everything" },
 		"old profile context": func(l []Character) { l[1].Context = "profile" },
 		"duplicate id":        func(l []Character) { l[1].ID = "assistant" },
@@ -144,7 +154,7 @@ func TestValidateDiscretion(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			list := []Character{{ID: "assistant", Name: "A", Model: "m", Daily: true, Tools: []string{"plan_tasks"}, Discretion: tc.d}}
+			list := []Character{{ID: "assistant", Name: "A", Model: "m", Daily: true, Tools: DayTools, Discretion: tc.d}}
 			err := Validate(list, allTools())
 			if tc.ok && err != nil {
 				t.Fatalf("want ok, got %v", err)
@@ -161,7 +171,7 @@ func TestValidateDiscretion(t *testing.T) {
 
 func TestInstallAndUninstallMarketplaceAgent(t *testing.T) {
 	ctx := context.Background()
-	daily := Character{ID: "assistant", Name: "Assistant", Model: "m", Daily: true, Tools: []string{"plan_tasks"}}
+	daily := Character{ID: "assistant", Name: "Assistant", Model: "m", Daily: true, Tools: DayTools}
 	r := NewRoster([]Character{{ID: "ria", Name: "Ria", Model: "m"}}, allTools(), daily)
 	var saved []string
 	r.SetInstalled = func(_ context.Context, id string, on bool) error {
@@ -263,20 +273,88 @@ func TestResolveModel(t *testing.T) {
 	}
 }
 
-func TestValidateCodingToolsNeedCoding(t *testing.T) {
+func TestValidateCodingFollowsTools(t *testing.T) {
 	reg := allTools()
-	persona := []Character{{ID: "p", Name: "P", Model: "m", Tools: []string{"start_task"}}}
-	if err := Validate(persona, reg); err == nil || !strings.Contains(err.Error(), "start_task") {
-		t.Fatalf("non-coder with start_task: %v, want an error naming the tool", err)
+	cases := map[string]struct {
+		c  Character
+		ok bool
+	}{
+		"coder":                {Character{Coding: true, Tools: []string{"start_task", "finish_task", "remember", "recall", "forget"}}, true},
+		"coding without tools": {Character{Coding: true, Tools: []string{"web_search", "fetch_url"}}, false},
+		"tools without coding": {Character{Tools: []string{"start_task", "finish_task"}}, false},
+		"start_task alone":     {Character{Coding: true, Tools: []string{"start_task"}}, false},
 	}
-	coder := []Character{{ID: "dev", Name: "Dev", Model: "m", Coding: true, Tools: []string{"start_task", "finish_task", "remember"}}}
-	if err := Validate(coder, reg); err != nil {
-		t.Fatalf("coder: %v", err)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tc.c.ID, tc.c.Name, tc.c.Model = "dev", "Dev", "m"
+			err := Validate([]Character{tc.c}, reg)
+			if tc.ok != (err == nil) {
+				t.Fatalf("ok=%v, err=%v", tc.ok, err)
+			}
+		})
+	}
+}
+
+func TestDutiesAreJobThenAbilities(t *testing.T) {
+	c := Character{
+		Job:   Job{Title: "Developer", Description: "Writes code."},
+		Tools: []string{"start_task", "finish_task", "recall", "forget", "remember"},
+	}
+	ab := func(id string) string {
+		for _, a := range Abilities {
+			if a.ID == id {
+				return a.Instructions
+			}
+		}
+		t.Fatalf("no ability %q", id)
+		return ""
+	}
+	want := "Your job: Developer. Writes code.\n\n" + ab("memory") + "\n\n" + ab("coding")
+	if got := c.Duties(); got != want {
+		t.Fatalf("duties:\n%s\nwant:\n%s", got, want)
+	}
+	if got := (Character{Tools: []string{"web_search"}}).Duties(); got != "" {
+		t.Fatalf("half an ability and no job gives no duties, got %q", got)
+	}
+	if !strings.HasPrefix(ab("memory"), "You have your own memory of this user") || ab("day") != "" {
+		t.Fatalf("instructions: memory %q, day %q", ab("memory"), ab("day"))
+	}
+	if got := ToAssistant(c, "opencode", "m").Duties; got != want {
+		t.Fatalf("ToAssistant duties: %q", got)
 	}
 }
 
 func TestToAssistantCarriesCoding(t *testing.T) {
 	if !ToAssistant(Character{ID: "dev", Coding: true}, "opencode", "m").Coding {
 		t.Fatal("ToAssistant dropped Coding")
+	}
+}
+
+// Characters saved before abilities carry the memory paragraph in their
+// persona; Load strips it once, so the prompt has it only from duties.
+func TestLoadStripsOldMemoryParagraph(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	old := "You are Mara.\n\nYou have your own memory of this user from your own conversations: use remember for durable things they tell you about themselves, use recall before saying you do not know a past detail, use forget only after they confirm."
+	spec, _ := json.Marshal(Character{ID: "mara", Name: "Mara", Model: "m", Persona: old, Context: "memory",
+		Tools: []string{"web_search", "fetch_url", "remember", "recall", "forget"}})
+	if err := db.AddCharacter(ctx, "mara", spec); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Load(ctx, nil, nil, allTools(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := r.Get("mara")
+	if !ok || c.Persona != "You are Mara." {
+		t.Fatalf("persona after load: %q (ok %v)", c.Persona, ok)
+	}
+	specs, err := db.Characters(ctx)
+	if err != nil || len(specs) != 1 || strings.Contains(string(specs[0]), "your own memory") {
+		t.Fatalf("not re-saved: %s %v", specs, err)
+	}
+	system := runner.BuildContext(runner.ContextInput{Character: ToAssistant(c, "opencode", "m"), Window: 1}).System
+	if n := strings.Count(system, "You have your own memory of this user"); n != 1 {
+		t.Fatalf("memory instructions appear %d times:\n%s", n, system)
 	}
 }

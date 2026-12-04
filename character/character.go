@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"squad/llm"
 	"squad/runner"
@@ -21,12 +22,15 @@ type Character struct {
 	Provider string          `json:"provider"`
 	Model    string          `json:"model"`
 	Tools    []string        `json:"tools"`
+	// Job is what the character does for the user, apart from who it is; it
+	// joins the prompt at turn time, never the saved persona.
+	Job Job `json:"job"`
 	// Daily marks the agent that keeps the user's day: one thread per day,
-	// check-ins, and the task, activity and reminder tools. Only agents shipped
-	// in agents/ may set it, and at most one is in the roster at a time.
+	// check-ins, and the day tools. It equals having the day ability. Only
+	// agents shipped in agents/ may set it, and at most one is in the roster.
 	Daily bool `json:"daily,omitempty"`
-	// Coding marks a coder: it gets start_task and finish_task and works in a
-	// project folder. Only agents shipped in agents/ set it.
+	// Coding marks a coder: it has the coding ability and works in a project
+	// folder. It equals having start_task.
 	Coding bool `json:"coding,omitempty"`
 	// Context is this character's own memory stack: "memory" (default) means
 	// profile.md plus its own core facts and pre-retrieval; "none" means none.
@@ -48,33 +52,85 @@ func DiscretionOf(c Character) int {
 	return *c.Discretion
 }
 
-// WebTools are the only tools that read the outside world. Personas get these
-// plus MemoryTools (their own memory only); they never get the daily-domain
-// tools. The daily agent may use them too; every character's turn loop refuses
-// memory writes after a web read (D3).
+type Job struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+const (
+	maxJobTitle       = 60
+	maxJobDescription = 600
+)
+
+// WebTools are the only tools that read the outside world. Every character's
+// turn loop refuses memory writes after a web read (D3).
 var WebTools = []string{"web_search", "fetch_url"}
 
-// MemoryTools write and read the calling character's own facts. Personas get
-// them scoped to themselves by the store, never the assistant's.
+// MemoryTools write and read the calling character's own facts, scoped to it
+// by the store.
 var MemoryTools = []string{"remember", "forget", "recall"}
 
 // CodingTools are a coder's own: starting a task and ending it.
 var CodingTools = []string{"start_task", "finish_task"}
+
+// DayTools keep the user's day: plans, activities, reminders, check-ins.
+var DayTools = []string{"plan_tasks", "update_task", "complete_task", "list_tasks", "log_activity", "query_activities",
+	"remind_me", "list_reminders", "cancel_reminder", "skip_checkin", "undo", "get_overview", "get_summary"}
+
+// Ability is a pack of tools a character has all of or none of, with the
+// instructions for using them.
+type Ability struct {
+	ID, Title    string
+	Tools        []string
+	Instructions string // added to the prompt at turn time
+	Single       bool   // at most one character in the roster has it
+}
+
+// Abilities hold every tool a character can have, in prompt order.
+var Abilities = []Ability{
+	{ID: "web", Title: "Looks things up", Tools: WebTools,
+		Instructions: "Use web_search and fetch_url for facts that could be wrong or outdated, and say plainly what you could not find."},
+	{ID: "memory", Title: "Remembers you", Tools: MemoryTools,
+		Instructions: "You have your own memory of this user from your own conversations: use remember for durable things they tell you about themselves, use recall before saying you do not know a past detail, use forget only after they confirm."},
+	{ID: "coding", Title: "Writes code", Tools: CodingTools,
+		Instructions: "Work happens in projects and on their board. In a project's chat you can't see its files, so never guess what the code does: when the user wants you to look at, explain or change their code, call create_card with a one-line title and the brief, assign it to yourself, and let it start in the column where work happens; the app then opens a coding task for the card in the project folder. In a direct chat you only talk: if asked to change code there, say to ask you in the project's chat. In a task: read the relevant code before editing, make the smallest change that solves it, run the tests when there are any, and say plainly what you changed and what you checked. Commands wait for the user's approval, so say why you need each one. When the work is done, call finish_task with a sentence or two on what changed."},
+	{ID: "day", Title: "Keeps your day", Tools: DayTools, Single: true},
+}
+
+// has reports whether the character has every tool of the ability.
+func (c Character) has(a Ability) bool {
+	return !slices.ContainsFunc(a.Tools, func(t string) bool { return !slices.Contains(c.Tools, t) })
+}
+
+// Duties are the job, then the instructions of each ability the character
+// has, in table order: what the prompt adds after the persona.
+func (c Character) Duties() string {
+	var parts []string
+	if c.Job.Title != "" || c.Job.Description != "" {
+		parts = append(parts, strings.TrimSpace("Your job: "+c.Job.Title+". "+c.Job.Description))
+	}
+	for _, a := range Abilities {
+		if a.Instructions != "" && c.has(a) {
+			parts = append(parts, a.Instructions)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
 
 // ToAssistant maps a configured character to the turn runner's view.
 // Every turn request (1:1, daily, room) goes through here so a new field is
 // wired in one place.
 func ToAssistant(c Character, provider, model string) runner.Character {
 	return runner.Character{
-		ID: c.ID, Name: c.Name, Provider: provider, Model: model, Persona: c.Persona,
+		ID: c.ID, Name: c.Name, Provider: provider, Model: model, Persona: c.Persona, Duties: c.Duties(),
 		Tools: c.Tools, Context: c.Context, Daily: c.Daily, Coding: c.Coding,
 		Discretion: DiscretionOf(c),
 	}
 }
 
-// Validate keeps the roster honest: known tools, the personas that cannot
-// write the user's day, at most one daily agent, a valid context setting, and
-// a picker that includes the default model.
+// Validate keeps the roster honest: known tools, whole abilities, Coding and
+// Daily that match the tools, at most one daily agent, a bounded job and a
+// valid context setting.
 func Validate(list []Character, reg *tools.Registry) error {
 	seen := map[string]bool{}
 	daily := ""
@@ -96,18 +152,26 @@ func Validate(list []Character, reg *tools.Registry) error {
 			if !reg.Has(t) {
 				return fmt.Errorf("character %q: unknown tool %q", c.ID, t)
 			}
-			// Only coders start and finish coding tasks.
-			if slices.Contains(CodingTools, t) {
-				if !c.Coding {
-					return fmt.Errorf("character %q: only coders get %q", c.ID, t)
-				}
-				continue
+			if !slices.ContainsFunc(Abilities, func(a Ability) bool { return slices.Contains(a.Tools, t) }) {
+				return fmt.Errorf("character %q: tool %q belongs to no ability", c.ID, t)
 			}
-			// Personas may read the web and keep their own memory; they never
-			// get the daily-domain tools (that is the daily agent's job).
-			if !c.Daily && !slices.Contains(WebTools, t) && !slices.Contains(MemoryTools, t) {
-				return fmt.Errorf("character %q: personas get no domain tool %q", c.ID, t)
+		}
+		for _, a := range Abilities {
+			if !c.has(a) && slices.ContainsFunc(a.Tools, func(t string) bool { return slices.Contains(c.Tools, t) }) {
+				return fmt.Errorf("character %q: the %s ability needs all of %s", c.ID, a.ID, strings.Join(a.Tools, ", "))
 			}
+		}
+		if c.Coding != slices.Contains(c.Tools, "start_task") {
+			return fmt.Errorf("character %q: coding must be set exactly when it has the coding tools", c.ID)
+		}
+		if c.Daily != slices.Contains(c.Tools, "plan_tasks") {
+			return fmt.Errorf("character %q: daily must be set exactly when it has the day tools", c.ID)
+		}
+		if len([]rune(c.Job.Title)) > maxJobTitle || len([]rune(c.Job.Description)) > maxJobDescription {
+			return fmt.Errorf("character %q: job title must be at most %d characters and description %d", c.ID, maxJobTitle, maxJobDescription)
+		}
+		if c.Job.Title == "" && c.Job.Description != "" {
+			return fmt.Errorf("character %q: a job description needs a title", c.ID)
 		}
 		switch c.Context {
 		case "", "memory", "none":

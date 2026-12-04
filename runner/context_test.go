@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +106,21 @@ func TestBuildContextLabelsSpeakers(t *testing.T) {
 		if c.Messages[i].Content != w {
 			t.Fatalf("message %d = %q, want %q", i, c.Messages[i].Content, w)
 		}
+	}
+}
+
+func TestBuildContextDutiesFollowPersona(t *testing.T) {
+	in := ContextInput{Character: Character{ID: "dev", Persona: "You are Dev.", Duties: "Your job: Developer."},
+		Memory: "<memory>x</memory>", Window: 10, Now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	got := BuildContext(in)
+	if !strings.HasPrefix(got.System, "You are Dev.\n\nYour job: Developer.\n\n<memory>") {
+		t.Fatalf("system:\n%s", got.System)
+	}
+	if len(got.Sections) < 3 || got.Sections[1] != "duties" {
+		t.Fatalf("sections: %v", got.Sections)
+	}
+	in.Character.Duties = ""
+	if containsSection(BuildContext(in).Sections, "duties") {
+		t.Fatal("empty duties still make a section")
 	}
 }
