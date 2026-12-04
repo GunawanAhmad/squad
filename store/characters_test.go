@@ -91,3 +91,30 @@ func TestImportStartersDropsTheInstallTableOnce(t *testing.T) {
 		t.Fatalf("after second import: %s %v", specs, err)
 	}
 }
+
+// The upgrade path: the table holds the assistant, who has chats.
+func TestImportStartersFromInstalledAssistant(t *testing.T) {
+	db := storetest.New(t)
+	ctx := context.Background()
+	if _, err := db.Pool().Exec(ctx, `INSERT INTO installed_agents (id) VALUES ('assistant')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateConversation(ctx, store.Conversation{ID: "c1", CharacterID: "assistant"}); err != nil {
+		t.Fatal(err)
+	}
+	starters := []store.StarterSpec{{ID: "assistant", Spec: json.RawMessage(`{"id":"assistant"}`)}}
+	if err := db.ImportStarters(ctx, starters); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := db.Characters(ctx)
+	if err != nil || len(specs) != 1 || !strings.Contains(string(specs[0]), "assistant") {
+		t.Fatalf("characters: %s %v", specs, err)
+	}
+	if convs, err := db.ListConversations(ctx, "assistant", 10); err != nil || len(convs) != 1 {
+		t.Fatalf("conversations: %v %v", convs, err)
+	}
+	var gone bool
+	if err := db.Pool().QueryRow(ctx, `SELECT to_regclass(current_schema() || '.installed_agents') IS NULL`).Scan(&gone); err != nil || !gone {
+		t.Fatalf("installed_agents still there: %v %v", gone, err)
+	}
+}

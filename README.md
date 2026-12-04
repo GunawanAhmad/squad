@@ -39,9 +39,6 @@ Socrates and Ria are conversation partners. The Assistant starts with the day (s
 [The Assistant's day](#the-assistants-day)): its file sets `"daily": true`, and
 only one character at a time may.
 
-A database that used the old Marketplace gets both starters once, then the
-Marketplace is gone.
-
 Background work does not depend on the Assistant: the share gate, the day
 close (facts for every character), the rolling summary and character drafts
 run over ACP too, on the jobs model: the `jobs_model` setting when it is set
@@ -439,17 +436,30 @@ and Socrates ship that way):
 
 ## Add a character
 
-Add a file to `agents/builtin/` (always in the squad) or `agents/starters/`
-(saved once as an ordinary character on a fresh install), named after the id:
+A character has a persona (its personality: the system prompt), a job (a title
+and a description of what it is for) and abilities. The four abilities are
+`web` (`web_search`, `fetch_url`), `memory` (`remember`, `recall`, `forget`),
+`coding` (`start_task`, `finish_task`) and `day` (the daily routine's tools,
+see `daily/`). An ability is all or nothing: list every tool of it or none. The
+job and each ability's instructions are added to the prompt at turn time, so
+keep them out of the persona. One character at a time keeps the day. Job
+presets for the form live in `agents/jobs/`.
+
+Assistant and Dev (`agents/starters/`) are added once, on start, as ordinary
+characters you can edit or delete. To ship another one, add a file to
+`agents/starters/` (added once the same way, to a database that has not
+used it) or `agents/builtin/` (always in the squad, cannot be edited in the
+app, and cannot keep the day), named after the id:
 
 ```jsonc
 {
-  "id": "chef",                  // stable: memory and chats are keyed by it (agents/builtin/chef.json)
+  "id": "chef",                  // stable: memory and chats are keyed by it
   "name": "Chef",
-  "persona": "You are …",        // the system prompt
+  "persona": "You are …",        // personality only
+  "job": { "title": "Cook", "description": "Plans meals and explains recipes." },
   "model": "deepseek-v4.1-flash", // its own model; a picker value such as "claude/sonnet" also works
   "provider": "",                // "" for OpenCode, "claude" for Claude Code, both over ACP
-  "tools": ["web_search", "fetch_url", "remember", "forget", "recall"],
+  "tools": ["web_search", "fetch_url", "remember", "recall", "forget"], // web + memory, whole abilities
   "context": "memory",           // or "none"
   "discretion": 5,                // 0-10: how much it shares about you in rooms
   "ui": { "tagline": "…", "description": "…", "accentColor": "#e8734a",
@@ -458,9 +468,10 @@ Add a file to `agents/builtin/` (always in the squad) or `agents/starters/`
 }
 ```
 
-A running `make dev` picks up the new file when anything in `agents/` changes.
-Leave out `daily` unless this character should keep the day; only one may.
-Don't rename an `id` later: its chats and facts stay under the old one.
+`"daily": true` goes with the `day` tools and `"coding": true` with the coding
+tools; each is set exactly when the tools are there. A running `make dev`
+picks up the new file when anything in `agents/` changes. Don't rename an `id`
+later: its chats and facts stay under the old one.
 
 ## Code map
 
