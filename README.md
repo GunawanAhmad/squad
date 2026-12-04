@@ -215,7 +215,7 @@ The Assistant has one conversation per day instead of separate chats.
 - **No unasked advice:** it asks and records; it gives advice only when you ask.
 
 Nothing runs on a timer. An open browser tab polls `/api/assistant/due` every
-60 s, whichever screen it shows and whether or not the Assistant is installed
+60 s, whichever screen it shows and whether or not a character keeps the day
 (without it, the poll only closes past days) (unread Assistant messages get a badge); the
 server decides what is due (a check-in, a reminder, a day to close)
 and records that decision, so a missed poll, a restart, or two open tabs can't
@@ -342,8 +342,6 @@ How a coder works in the folder:
   ends the task with `finish_task`, or you close it. Snapshots are kept 30 days
   after a project's last task.
 
-A Dev saved earlier keeps its old persona until you edit it; the board block and `create_card` are offered either way, and the
-old `start_task` instruction now fails with "tool not available".
 
 Setup: `make acp` (installs the Claude Code ACP adapter), then sign in as you
 normally would: `claude auth login`, or `opencode auth login` and pick
@@ -442,13 +440,13 @@ and a description of what it is for) and abilities. The four abilities are
 `coding` (`start_task`, `finish_task`) and `day` (the daily routine's tools,
 see `daily/`). An ability is all or nothing: list every tool of it or none. The
 job and each ability's instructions are added to the prompt at turn time, so
-keep them out of the persona. One character at a time keeps the day. Job
+keep them out of the persona. One character at a time keeps the day; a change of keeper takes effect from the next day (today's thread stays with the old keeper, and its reminders still fire there). Job
 presets for the form live in `agents/jobs/`.
 
 Assistant and Dev (`agents/starters/`) are added once, on start, as ordinary
 characters you can edit or delete. To ship another one, add a file to
-`agents/starters/` (added once the same way, to a database that has not
-used it) or `agents/builtin/` (always in the squad, cannot be edited in the
+`agents/starters/` (added on a fresh install only; an existing database does
+not get it) or `agents/builtin/` (always in the squad, cannot be edited in the
 app, and cannot keep the day), named after the id:
 
 ```jsonc

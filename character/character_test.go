@@ -52,6 +52,10 @@ func TestShippedAgentsAreValid(t *testing.T) {
 		t.Fatal("the starters must include the assistant as the daily agent (its stored data is keyed by that id)")
 	}
 	for _, c := range append(builtin, market...) {
+		// A Claude model id names the Claude agent; without it the picker id would be opencode-go/claude-*.
+		if strings.HasPrefix(c.Model, "claude-") && c.Provider != "claude" {
+			t.Fatalf("%s: model %q needs provider claude", c.ID, c.Model)
+		}
 		if len(c.Tools) == 0 {
 			t.Fatalf("%s has no tools", c.ID)
 		}

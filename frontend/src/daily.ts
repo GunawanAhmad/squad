@@ -48,7 +48,7 @@ async function poll() {
   try {
     const due = await fetchDue();
     if (!daily.viewing && due.conversationId) await countUnread(due.conversationId);
-    if (!due.conversationId) daily.unread = 0; // no daily agent installed
+    if (!due.conversationId) daily.unread = 0; // no character keeps the day
     daily.tick++;
   } catch (err) {
     console.warn('due poll failed:', err);

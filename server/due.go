@@ -10,8 +10,8 @@ import (
 )
 
 // handleDue is the lazy scheduler (D4). Each poll claims what is due — the
-// day close for every character (runner.Closer) and, while a daily agent is
-// installed, its reminders and check-ins (daily.Engine) — answers from the
+// day close for every character (runner.Closer) and, while a character keeps
+// the day, its reminders and check-ins (daily.Engine) — answers from the
 // database immediately, and runs the model work in the background so a slow
 // model never stalls the page. Two tabs polling at once cannot double-send:
 // the checkins primary key decides, and only one turn runs at a time.

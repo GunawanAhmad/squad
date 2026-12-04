@@ -269,3 +269,30 @@ func TestCreateCharacterKeepsTheDay(t *testing.T) {
 		t.Fatalf("a second keeper must be refused naming the first: %d %s", w.Code, w.Body)
 	}
 }
+
+// A character on a Claude model must round-trip through the edit form: the
+// draft carries the picker id, so saving it unchanged is not "unknown model".
+func TestEditClaudeCharacterKeepsItsModel(t *testing.T) {
+	catalog := acp.NewCatalog(fixedDetector{name: "claude", models: []acp.ModelInfo{
+		{ID: "claude/claude-haiku-5-5", Agent: "claude"},
+	}})
+	catalog.Refresh(context.Background())
+	r := character.NewRoster(nil, allTools())
+	r.Save = func(context.Context, character.Character) error { return nil }
+	if err := r.Add(context.Background(), character.Character{
+		ID: "sarah", Name: "Sarah", Provider: "claude", Model: "claude-haiku-5-5", Persona: "You are Sarah.", UI: json.RawMessage(`{"avatar":{}}`),
+		Tools: []string{"remember", "recall", "forget"}, Context: "memory",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{roster: r, db: newMemStore(), catalog: catalog}).handler()
+	w := doJSON(t, h, "GET", "/api/characters/sarah/draft", "")
+	var d charDraft
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.Model != "claude/claude-haiku-5-5" {
+		t.Fatalf("draft: %d %+v %v", w.Code, d, err)
+	}
+	body, _ := json.Marshal(d)
+	if w := doJSON(t, h, "PATCH", "/api/characters/sarah", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", w.Code, w.Body)
+	}
+}

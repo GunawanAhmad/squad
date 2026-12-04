@@ -373,7 +373,7 @@ async function discard() {
                 <button
                   type="button"
                   class="chip"
-                  :aria-pressed="!picked"
+                  :aria-pressed="!draft.job.title"
                   @click="pickJob()"
                 >
                   No job
@@ -383,7 +383,7 @@ async function discard() {
                   :key="p.id"
                   type="button"
                   class="chip"
-                  :aria-pressed="picked === p.id"
+                  :aria-pressed="draft.job.title === p.title"
                   @click="pickJob(p)"
                 >
                   {{ p.title }}

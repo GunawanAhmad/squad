@@ -39,7 +39,7 @@ type Engine struct {
 	Store  *store.Store
 	Runner *runner.Runner
 	// Daily returns the agent that keeps the day, read on every poll because
-	// it can be installed and uninstalled while the app runs. Nil or false
+	// a character can gain or lose the day while the app runs. Nil or false
 	// means nothing is due.
 	Daily   func() (runner.Character, bool)
 	Now     func() time.Time
@@ -252,7 +252,7 @@ func (e *Engine) Execute(ctx context.Context, plan Plan) CheckinResult {
 	}
 	char, ok := e.daily()
 	if !ok {
-		return CheckinResult{} // uninstalled since Decide
+		return CheckinResult{} // no character keeps the day any more
 	}
 	if !e.acquire() {
 		return CheckinResult{}

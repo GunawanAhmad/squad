@@ -12,8 +12,9 @@ import (
 
 const DefaultWindow = 40
 
-// Context v2 budgets. They sum below MaxSystemChars, so the total is a safety
-// net, not the normal case; every cut is recorded and logged.
+// Context v2 budgets. They sum to more than MaxSystemChars, but the sections
+// rarely all fill at once, so the total is a safety net; every cut is recorded
+// and logged.
 const (
 	MaxSystemChars  = 16000
 	budgetPersona   = 4000

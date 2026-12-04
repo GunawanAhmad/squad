@@ -30,6 +30,7 @@
       }
     ]
   },
+  "provider": "claude",
   "model": "claude-haiku-5-5",
   "context": "memory",
   "tools": [

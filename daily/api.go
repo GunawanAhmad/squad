@@ -362,7 +362,7 @@ func (a *API) handleUndo(w http.ResponseWriter, r *http.Request) {
 	// The Today panel is the daily agent's; the record tools exist only for it.
 	daily, ok := a.daily()
 	if !ok {
-		http.Error(w, "no daily agent is installed", http.StatusNotFound)
+		http.Error(w, "no character keeps the day", http.StatusNotFound)
 		return
 	}
 	summary, err := tools.ApplyUndo(r.Context(), a.Store, daily.ID, req.ToolCallID, req.Kind, req.ID)
