@@ -14,7 +14,6 @@ import CardRunThread from './components/CardRunThread.vue';
 import ChatScreen from './components/ChatScreen.vue';
 import HomeScreen from './components/HomeScreen.vue';
 import AppIcon from './components/AppIcon.vue';
-import MarketplaceScreen from './components/MarketplaceScreen.vue';
 import ProjectScreen from './components/ProjectScreen.vue';
 import ProjectsScreen from './components/ProjectsScreen.vue';
 import MemoryScreen from './components/MemoryScreen.vue';
@@ -25,7 +24,7 @@ import RoomScreen from './components/RoomScreen.vue';
 import TaskThread from './components/TaskThread.vue';
 import type { Character, Room } from './types';
 
-type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'marketplace' | 'models' | 'projects' | 'project' | 'task' | 'run';
+type Screen = 'home' | 'chat' | 'room' | 'memory' | 'about' | 'models' | 'projects' | 'project' | 'task' | 'run';
 const screen = ref<Screen>('home');
 const chars = ref<Character[]>([]);
 const rooms = ref<Room[]>([]);
@@ -73,7 +72,7 @@ onMounted(async () => {
   void refreshNeeds();
   needsTimer = window.setInterval(() => void refreshNeeds(), 10_000);
   // The poll runs with or without a daily agent: it also drives every
-  // character's day close. The daily agent may be installed later.
+  // character's day close. The daily agent may be created later.
   startDaily(() => {
     const d = chars.value.find((c) => c.daily);
     if (d) pick(d);
@@ -91,7 +90,7 @@ async function refreshNeeds() {
 }
 
 // Every page has a URL: /, /<character>/<conversation>, /rooms/<room>,
-// /memory/<character>, /about, /models, /marketplace, /projects. The server keeps those
+// /memory/<character>, /about, /models, /projects. The server keeps those
 // page names out of character ids.
 const path = computed(() => {
   const at = (...parts: string[]) => '/' + parts.filter(Boolean).map(encodeURIComponent).join('/');
@@ -125,7 +124,7 @@ function route() {
   else if (first === 'runs' && id > 0) openRun(id);
   else if (first === 'projects' && id > 0) openProject(id);
   else if (first === 'memory') openMemory(second || undefined);
-  else if (first === 'about' || first === 'models' || first === 'marketplace' || first === 'projects') go(first);
+  else if (first === 'about' || first === 'models' || first === 'projects') go(first);
   else if (c) pick(c, second);
   else home();
   // An address that names nothing (a deleted character) shows home without a dead back step.
@@ -210,20 +209,6 @@ function characterDeleted(id: string) {
   home();
 }
 
-function installed(c: Character) {
-  chars.value.push(withAccent(c));
-}
-
-function uninstalled(id: string) {
-  chars.value = chars.value.filter((x) => x.id !== id);
-  if (current.value?.id === id) current.value = null;
-}
-
-function openInstalled(id: string) {
-  const c = chars.value.find((x) => x.id === id);
-  if (c) pick(c);
-}
-
 function roomCreated(r: Room) {
   roomDialog.value?.close();
   openRoom(r);
@@ -301,17 +286,6 @@ const notifyLabel = computed(() => ({
         >
           <span class="side-icon"><AppIcon name="plus" /></span>
           <span class="side-label">New character</span>
-        </button>
-        <button
-          type="button"
-          class="side-item quiet"
-          title="Marketplace: install more agents"
-          aria-label="Marketplace"
-          :aria-current="screen === 'marketplace' ? 'page' : undefined"
-          @click="go('marketplace')"
-        >
-          <span class="side-icon"><AppIcon name="box" /></span>
-          <span class="side-label">Marketplace</span>
         </button>
         <button
           type="button"
@@ -520,12 +494,6 @@ const notifyLabel = computed(() => ({
         :run-id="currentRunId"
         :chars="chars"
         @project="openProject"
-      />
-      <MarketplaceScreen
-        v-else-if="screen === 'marketplace'"
-        @installed="installed"
-        @uninstalled="uninstalled"
-        @pick="openInstalled"
       />
     </Transition>
 

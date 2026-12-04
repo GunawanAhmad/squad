@@ -15,7 +15,6 @@ import type { AssistantSettings, Character, Conversation } from '../types';
 // past chats, its settings, and edit/delete for the ones made in the app.
 const props = defineProps<{ character: Character; chars: Character[]; conversationId: string }>();
 const emit = defineEmits<{ open: [Conversation]; memory: [id: string]; updated: [Character]; deleted: [id: string] }>();
-// An uninstall reports as deleted: either way the character leaves the roster.
 
 const c = computed(() => props.character);
 const isAssistant = computed(() => c.value.daily);
@@ -91,24 +90,6 @@ async function remove() {
     toast(`${c.value.name} deleted.`);
   } catch (err) {
     errorToast(err); // e.g. "Mara is in office; delete those rooms first"
-  }
-}
-
-async function uninstall() {
-  const ok = await ask({
-    title: `Uninstall ${c.value.name}?`,
-    body: `${c.value.name} leaves the app. Its chats, records and memory stay stored, and come back if you install it again from the marketplace.`,
-    confirm: 'Uninstall',
-    danger: true,
-  });
-  if (!ok) return;
-  try {
-    await api(`/api/marketplace/${encodeURIComponent(c.value.id)}`, { method: 'DELETE' });
-    sheet.value?.close();
-    emit('deleted', c.value.id);
-    toast(`${c.value.name} uninstalled.`);
-  } catch (err) {
-    errorToast(err);
   }
 }
 </script>
@@ -269,18 +250,6 @@ async function uninstall() {
           </AppButton>
         </div>
       </template>
-      <div
-        v-else-if="c.marketplace"
-        class="dialog-actions"
-      >
-        <AppButton
-          type="button"
-          variant="danger"
-          @click="uninstall"
-        >
-          <AppIcon name="trash" /> Uninstall
-        </AppButton>
-      </div>
       <p
         v-else
         class="muted"

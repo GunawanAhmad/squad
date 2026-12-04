@@ -136,9 +136,6 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/characters/{id}", s.handleUpdateCharacter)
 	mux.HandleFunc("DELETE /api/characters/{id}", s.handleDeleteCharacter)
 	mux.HandleFunc("GET /api/jobs", s.handleJobs)
-	mux.HandleFunc("GET /api/marketplace", s.handleMarketplace)
-	mux.HandleFunc("POST /api/marketplace/{id}", s.handleInstallAgent)
-	mux.HandleFunc("DELETE /api/marketplace/{id}", s.handleUninstallAgent)
 	mux.HandleFunc("POST /api/conversations", s.handleCreateConversation)
 	mux.HandleFunc("GET /api/conversations", s.handleListConversations)
 	mux.HandleFunc("POST /api/conversations/import", s.handleImportConversation)
@@ -195,7 +192,7 @@ func (s *Server) characterDefaults(ctx context.Context) (available []string, def
 
 // publicCharacter is what the browser sees of a character: no persona or tools.
 // custom marks one made in the app, which the UI may edit and delete;
-// marketplace one the UI may uninstall; daily the one that keeps the day.
+// daily the one that keeps the day.
 // effectiveModel is what a turn would use now, so the header can say when the
 // character's own model is not available.
 func (s *Server) publicCharacter(c character.Character, available []string, defaultModel string) map[string]any {
@@ -204,7 +201,7 @@ func (s *Server) publicCharacter(c character.Character, available []string, defa
 		"id": c.ID, "name": c.Name, "ui": c.UI, "model": character.Choice(c.Provider, c.Model),
 		"effectiveModel": character.Choice(provider, model),
 		"discretion":     character.DiscretionOf(c), "custom": s.roster.Custom(c.ID),
-		"marketplace": s.roster.Marketplace(c.ID), "daily": c.Daily, "coding": c.Coding, "job": c.Job,
+		"daily": c.Daily, "coding": c.Coding, "job": c.Job,
 	}
 }
 

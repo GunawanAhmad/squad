@@ -76,31 +76,36 @@ func (s *Store) DeleteCharacter(ctx context.Context, id string) error {
 	return err
 }
 
-// InstalledAgents returns the ids of the marketplace agents that are installed.
-func (s *Store) InstalledAgents(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id FROM installed_agents ORDER BY installed_at, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+// StarterSpec is a shipped starter character, ready to store.
+type StarterSpec struct {
+	ID   string
+	Spec json.RawMessage
 }
 
-// SetAgentInstalled records a marketplace install or uninstall. Both are
-// idempotent, and neither touches the agent's chats or memory.
-func (s *Store) SetAgentInstalled(ctx context.Context, id string, installed bool) error {
-	q := `DELETE FROM installed_agents WHERE id = $1`
-	if installed {
-		q = `INSERT INTO installed_agents (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`
+// ImportStarters is the one-time move off the old agent installs: while the table
+// installed_agents exists, it stores every starter whose id is not already in
+// characters (deleted ones count), then drops the table, all in one
+// transaction. Only this schema's table counts. Once the table is gone it does nothing.
+func (s *Store) ImportStarters(ctx context.Context, starters []StarterSpec) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	_, err := s.pool.Exec(ctx, q, id)
-	return err
+	defer tx.Rollback(ctx)
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass(current_schema() || '.installed_agents') IS NOT NULL`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	for _, st := range starters {
+		if _, err := tx.Exec(ctx, `INSERT INTO characters (id, spec) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, st.ID, st.Spec); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `DROP TABLE installed_agents`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

@@ -521,13 +521,6 @@
   .about-screen .muted, .about-screen p { @apply m-0; }
   .about-screen textarea { @apply min-h-80; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
 
-  /* ---- Marketplace -------------------------------------------------------- */
-  .market-card { @apply flex-wrap cursor-default; }
-  .market-card:hover { @apply border-line; }
-  .market-card .home-info { @apply flex-1; }
-  .market-card .home-name { @apply m-0; }
-  .market-foot { @apply flex gap-2 w-full; }
-
   /* ---- New / edit character ----------------------------------------------- */
   .char-form .muted { @apply m-0; }
   .char-shape { @apply grid grid-cols-[220px_minmax(0,1fr)] gap-6 items-start; }

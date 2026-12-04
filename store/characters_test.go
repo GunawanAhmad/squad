@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"squad/store"
@@ -65,16 +66,28 @@ func TestUpdateAndDeleteCharacter(t *testing.T) {
 	}
 }
 
-func TestSetAgentInstalledRoundTrip(t *testing.T) {
+func TestImportStartersDropsTheInstallTableOnce(t *testing.T) {
 	db := storetest.New(t)
 	ctx := context.Background()
-	for _, on := range []bool{true, true, false, false, true} { // both directions are idempotent
-		if err := db.SetAgentInstalled(ctx, "assistant", on); err != nil {
-			t.Fatal(err)
-		}
+	if err := db.AddCharacter(ctx, "dev", json.RawMessage(`{"id":"dev","name":"Mine"}`)); err != nil {
+		t.Fatal(err)
 	}
-	ids, err := db.InstalledAgents(ctx)
-	if err != nil || len(ids) != 1 || ids[0] != "assistant" {
-		t.Fatalf("installed = %v (%v)", ids, err)
+	starters := []store.StarterSpec{
+		{ID: "assistant", Spec: json.RawMessage(`{"id":"assistant"}`)},
+		{ID: "dev", Spec: json.RawMessage(`{"id":"dev","name":"Starter"}`)},
+	}
+	if err := db.ImportStarters(ctx, starters); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := db.Characters(ctx)
+	if err != nil || len(specs) != 2 || !strings.Contains(string(specs[0]), "Mine") {
+		t.Fatalf("after import: %s %v", specs, err)
+	}
+	// The table is gone: a second import adds nothing, even for a new id.
+	if err := db.ImportStarters(ctx, []store.StarterSpec{{ID: "pip", Spec: json.RawMessage(`{"id":"pip"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if specs, err = db.Characters(ctx); err != nil || len(specs) != 2 {
+		t.Fatalf("after second import: %s %v", specs, err)
 	}
 }

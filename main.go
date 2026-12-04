@@ -58,12 +58,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	market, err := agents.Marketplace[character.Character]()
+	starters, err := agents.Starters[character.Character]()
 	if err != nil {
 		log.Fatal(err)
 	}
-	// Every shipped agent installed at once must still be a valid roster.
-	if err := character.Validate(append(slices.Clone(builtin), market...), toolRegistry); err != nil {
+	// Every shipped agent together must still be a valid roster.
+	if err := character.Validate(append(slices.Clone(builtin), starters...), toolRegistry); err != nil {
 		log.Fatal(err)
 	}
 
@@ -82,7 +82,10 @@ func main() {
 	}
 	defer db.Close()
 
-	chars, err := character.Load(context.Background(), builtin, market, toolRegistry, db)
+	if err := character.SeedStarters(context.Background(), starters, db); err != nil {
+		log.Fatal(err)
+	}
+	chars, err := character.Load(context.Background(), builtin, toolRegistry, db)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -136,8 +139,8 @@ func main() {
 	})
 
 	settings := func(ctx context.Context) runner.Settings { return runner.LoadSettings(ctx, db) }
-	// The daily agent, read on every use: it can be installed and uninstalled
-	// while the app runs.
+	// The daily agent, read on every use: it can be created, edited or
+	// deleted while the app runs.
 	dailyAgent := func() (runner.Character, bool) {
 		c, ok := chars.Daily()
 		if !ok {

@@ -6,7 +6,7 @@ import (
 )
 
 func TestWatched(t *testing.T) {
-	for _, name := range []string{"main.go", "store/migrations/0004.sql", "agents/marketplace/assistant.json", ".env", "go.mod", "go.sum"} {
+	for _, name := range []string{"main.go", "store/migrations/0004.sql", "agents/starters/assistant.json", ".env", "go.mod", "go.sum"} {
 		if !watched(name) {
 			t.Errorf("%s should trigger a rebuild", name)
 		}

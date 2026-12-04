@@ -9,7 +9,6 @@ export interface Character {
   effectiveModel: string; // the model a turn would use now (model when it is available)
   discretion: number; // 0-10, how much the character shares about you in a room
   custom: boolean; // made in the app: editable and deletable (shipped agents are not)
-  marketplace: boolean; // installed from the marketplace: can be uninstalled
   daily: boolean; // keeps the day: daily thread, check-ins, Today panel
   coding?: boolean; // a coder: takes coding tasks in a project folder
   job?: Job;
@@ -22,8 +21,6 @@ export interface Character {
 export interface Job { title: string; description: string }
 // A job preset with its abilities expanded to tools (GET /api/jobs).
 export interface JobPreset extends Job { id: string; abilities: string[]; tools: string[] }
-// A marketplace listing (marketplace.go).
-export type MarketAgent = Character & { installed: boolean };
 // The editable part of a new character (handlers_characters.go charDraft).
 export interface CharacterDraft {
   name: string; tagline: string; description: string; selectLine: string; accentColor: string;

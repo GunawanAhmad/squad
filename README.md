@@ -13,13 +13,16 @@ database that keeps every conversation.
 Shipped agents live in `agents/`, one JSON file each, embedded in the binary:
 
 - `agents/builtin/` are in the squad from the first run.
-- `agents/marketplace/` are listed on the **Marketplace** screen (sidebar) and
-  join only when you install one. Uninstalling takes the agent out of the squad
-  but keeps its chats, records and memory, so installing it again brings them
-  back. It is refused while the agent is in a room.
+- `agents/starters/` are saved once, on a fresh install, as ordinary
+  characters: Assistant and Dev. Edit or delete them like any other.
+
+A character has a persona (who it is), a job (what it is for) and abilities
+(web, memory, coding, day). Ability instructions and the job are added to the
+prompt at turn time, never saved into the persona. One character at a time
+keeps the day.
 
 You can also make characters from the home screen: describe one, pick its
-tools (web and its own memory only), review the draft, and save it to the
+job and abilities, review the draft, and save it to the
 `characters` table. A character made in the app can be edited or deleted from
 its profile (the ⓘ button in its chat); shipped agents change only in their
 file. Deleting hides the character but keeps its id taken, so a new character
@@ -30,13 +33,14 @@ in a room. Three ship today:
 |---|---|---|---|
 | **Socrates** | built in | Answers questions with questions until you find out what you actually believe. | `deepseek-v4.1-flash` |
 | **Ria** | built in | Researcher: searches the web, reads the pages, cites every source. | Claude Code over ACP (`opus`) |
-| **Assistant** | marketplace | Keeps your day: morning and evening check-ins, plans, what you actually did, reminders. Answers anything else too. | `claude-haiku-5-5` |
+| **Assistant** | starter | Keeps your day: morning and evening check-ins, plans, what you actually did, reminders. Answers anything else too. | `claude-haiku-5-5` |
 
-Socrates and Ria are conversation partners. The Assistant is the only one with
-a daily routine (see [The Assistant's day](#the-assistants-day)): its file sets
-`"daily": true`, which only a shipped agent may do, and only one at a time.
-A database that already talked to the Assistant before it moved to the
-marketplace keeps it installed.
+Socrates and Ria are conversation partners. The Assistant starts with the day (see
+[The Assistant's day](#the-assistants-day)): its file sets `"daily": true`, and
+only one character at a time may.
+
+A database that used the old Marketplace gets both starters once, then the
+Marketplace is gone.
 
 Background work does not depend on the Assistant: the share gate, the day
 close (facts for every character), the rolling summary and character drafts
@@ -341,8 +345,7 @@ How a coder works in the folder:
   ends the task with `finish_task`, or you close it. Snapshots are kept 30 days
   after a project's last task.
 
-An already-installed Dev keeps its old persona until you reinstall it from the
-Marketplace; the board block and `create_card` are offered either way, and the
+A Dev saved earlier keeps its old persona until you edit it; the board block and `create_card` are offered either way, and the
 old `start_task` instruction now fails with "tool not available".
 
 Setup: `make acp` (installs the Claude Code ACP adapter), then sign in as you
@@ -436,8 +439,8 @@ and Socrates ship that way):
 
 ## Add a character
 
-Add a file to `agents/builtin/` (always in the squad) or
-`agents/marketplace/` (installed from the Marketplace screen), named after the id:
+Add a file to `agents/builtin/` (always in the squad) or `agents/starters/`
+(saved once as an ordinary character on a fresh install), named after the id:
 
 ```jsonc
 {
@@ -456,7 +459,7 @@ Add a file to `agents/builtin/` (always in the squad) or
 ```
 
 A running `make dev` picks up the new file when anything in `agents/` changes.
-Leave out `daily`: only the Assistant keeps the day.
+Leave out `daily` unless this character should keep the day; only one may.
 Don't rename an `id` later: its chats and facts stay under the old one.
 
 ## Code map
@@ -464,12 +467,12 @@ Don't rename an `id` later: its chats and facts stay under the old one.
 | Path | What's there |
 |---|---|
 | `main.go` | Composition root: reads env and the shipped agents, wires the packages below, serves the UI. |
-| `agents/` | The shipped agent files (data only): `builtin/` always on, `marketplace/` installable. |
+| `agents/` | The shipped agent files (data only): `builtin/` always on, `starters/` saved once on a fresh install. |
 | `coding/` | What a coder gets: a task's engine (turns, approvals, resume, idle stop), the agent start, shadow snapshots with diff and undo, `start_task`/`finish_task`, and the `/api/coding/` task routes. |
 | `projects/` | Projects: the project and its room, members and tasks, the folder browser, and the `/api/projects/` routes. |
 | `daily/` | The daily routine a `"daily": true` agent gets, all in one place: its tools (tasks, activities, reminders, overview, summary, skip, undo), the `<today>` records in its prompt, check-ins and reminder firing, the rolling summary of today's thread, and the Today panel's API. |
-| `server/` | HTTP API handlers (characters, marketplace, conversations, rooms, settings, the poll, memory screen). |
-| `character/` | The `Character` config, validation, the live roster (with marketplace install/uninstall), and each character's memory prompt. |
+| `server/` | HTTP API handlers (characters, conversations, rooms, settings, the poll, memory screen). |
+| `character/` | The `Character` config, validation, the live roster, the one-time starter import, and each character's memory prompt. |
 | `backup/` | Daily `pg_dump` backup with pruning. |
 | `runner/` | What every agent shares: the turn loop, prompt building, pre-retrieval, the room share gate, the nightly day close (facts for every character), the embedding worker. |
 | `httpx/` | JSON-over-HTTP helpers shared by `server/` and `daily/`. |

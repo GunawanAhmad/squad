@@ -1,7 +1,7 @@
 // Package agents holds the shipped agent definitions, one JSON file each,
 // embedded into the binary. builtin/ agents are on from the first run;
-// marketplace/ agents are listed in the app and join the roster only when
-// installed. To ship a new agent, drop a file into one of the two folders.
+// starters/ agents are saved once, on the first start after an upgrade or on a
+// fresh install, as ordinary characters the user can edit or delete.
 package agents
 
 import (
@@ -11,14 +11,14 @@ import (
 	"io/fs"
 )
 
-//go:embed builtin marketplace jobs
+//go:embed builtin starters jobs
 var files embed.FS
 
 // Builtin returns the agents that are always in the roster, in file-name order.
 func Builtin[T any]() ([]T, error) { return read[T]("builtin") }
 
-// Marketplace returns the agents that can be installed, in file-name order.
-func Marketplace[T any]() ([]T, error) { return read[T]("marketplace") }
+// Starters returns the agents saved once as custom characters, in file-name order.
+func Starters[T any]() ([]T, error) { return read[T]("starters") }
 
 // Jobs returns the job presets the character form offers, in file-name order.
 func Jobs[T any]() ([]T, error) { return read[T]("jobs") }

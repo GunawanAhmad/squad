@@ -12,18 +12,19 @@ import (
 
 	"squad/agents"
 	"squad/runner"
+	"squad/store"
 	"squad/store/storetest"
 	"squad/tools"
 )
 
-// loadAgents returns the shipped agents: built-in ones, then the marketplace.
+// loadAgents returns the shipped agents: built-in ones, then the starters.
 func loadAgents(t *testing.T) (builtin, market []Character) {
 	t.Helper()
 	builtin, err := agents.Builtin[Character]()
 	if err != nil {
 		t.Fatal(err)
 	}
-	market, err = agents.Marketplace[Character]()
+	market, err = agents.Starters[Character]()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,13 +33,13 @@ func loadAgents(t *testing.T) (builtin, market []Character) {
 
 func TestShippedAgentsAreValid(t *testing.T) {
 	builtin, market := loadAgents(t)
-	// Everything installed at once must still validate.
+	// Everything together must still validate.
 	if err := Validate(append(builtin, market...), allTools()); err != nil {
 		t.Fatalf("agents/: %v", err)
 	}
 	for _, c := range builtin {
 		if c.Daily {
-			t.Fatalf("%s keeps the day but is built in; the daily agent is a marketplace install", c.ID)
+			t.Fatalf("%s keeps the day but is built in; the daily agent is a starter", c.ID)
 		}
 	}
 	var daily *Character
@@ -48,7 +49,7 @@ func TestShippedAgentsAreValid(t *testing.T) {
 		}
 	}
 	if daily == nil || daily.ID != "assistant" {
-		t.Fatal("the marketplace must offer the assistant as the daily agent (its stored data is keyed by that id)")
+		t.Fatal("the starters must include the assistant as the daily agent (its stored data is keyed by that id)")
 	}
 	for _, c := range append(builtin, market...) {
 		if len(c.Tools) == 0 {
@@ -217,52 +218,10 @@ func TestValidateDiscretion(t *testing.T) {
 	}
 }
 
-func TestInstallAndUninstallMarketplaceAgent(t *testing.T) {
+func TestOneDayKeeperAtATime(t *testing.T) {
 	ctx := context.Background()
 	daily := Character{ID: "assistant", Name: "Assistant", Model: "m", Daily: true, Tools: DayTools}
-	r := NewRoster([]Character{{ID: "ria", Name: "Ria", Model: "m"}}, allTools(), daily)
-	var saved []string
-	r.SetInstalled = func(_ context.Context, id string, on bool) error {
-		saved = append(saved, map[bool]string{true: "+", false: "-"}[on]+id)
-		return nil
-	}
-
-	if _, ok := r.Daily(); ok {
-		t.Fatal("a marketplace agent must not be in the roster before it is installed")
-	}
-	if !r.Taken("assistant") {
-		t.Fatal("an uninstalled marketplace id must stay taken: its memory may be stored")
-	}
-	if err := r.Install(ctx, "nope"); !errors.Is(err, ErrUnknown) {
-		t.Fatalf("install unknown: %v", err)
-	}
-	for range 2 { // installing twice is a no-op
-		if err := r.Install(ctx, "assistant"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if c, ok := r.Daily(); !ok || c.ID != "assistant" {
-		t.Fatalf("daily after install: %+v %v", c, ok)
-	}
-	if err := r.Remove(ctx, "assistant"); !errors.Is(err, ErrBuiltIn) {
-		t.Fatalf("delete of an installed agent must be refused (uninstall instead): %v", err)
-	}
-	if err := r.Uninstall(ctx, "ria"); !errors.Is(err, ErrUnknown) {
-		t.Fatalf("uninstall of a built-in: %v", err)
-	}
-	if err := r.Uninstall(ctx, "assistant"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := r.Daily(); ok {
-		t.Fatal("still daily after uninstall")
-	}
-	if err := r.Install(ctx, "assistant"); err != nil {
-		t.Fatalf("reinstall: %v", err)
-	}
-	if strings.Join(saved, " ") != "+assistant -assistant +assistant" {
-		t.Fatalf("persisted: %v", saved)
-	}
-
+	r := NewRoster([]Character{{ID: "ria", Name: "Ria", Model: "m"}, daily}, allTools())
 	// One keeper at a time: the error names the one who has it.
 	err := r.Add(ctx, Character{ID: "pip", Name: "Pip", Model: "m", Daily: true, Tools: DayTools})
 	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Assistant") {
@@ -390,7 +349,7 @@ func TestLoadStripsOldMemoryParagraph(t *testing.T) {
 	if err := db.AddCharacter(ctx, "mara", spec); err != nil {
 		t.Fatal(err)
 	}
-	r, err := Load(ctx, nil, nil, allTools(), db)
+	r, err := Load(ctx, nil, allTools(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +379,7 @@ func TestLoadCompletesPartialAbility(t *testing.T) {
 	if err := db.AddCharacter(ctx, "mara", spec); err != nil {
 		t.Fatal(err)
 	}
-	r, err := Load(ctx, nil, nil, allTools(), db)
+	r, err := Load(ctx, nil, allTools(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,4 +400,99 @@ func TestExpandJobsRejectsUnknownAbility(t *testing.T) {
 	if _, err := ExpandJobs([]JobPreset{{ID: "x", Abilities: []string{"flying"}}}); err == nil {
 		t.Fatal("unknown ability accepted")
 	}
+}
+
+func TestSeedStarters(t *testing.T) {
+	ctx := context.Background()
+	_, starters := loadAgents(t)
+	ids := func(r *Roster) string {
+		var out []string
+		for _, c := range r.All() {
+			if r.Custom(c.ID) {
+				out = append(out, c.ID)
+			}
+		}
+		return strings.Join(out, ",")
+	}
+
+	t.Run("an installed assistant becomes a custom character with its chats", func(t *testing.T) {
+		db := storetest.New(t)
+		if _, err := db.CreateConversation(ctx, store.Conversation{ID: "c1", CharacterID: "assistant"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := SeedStarters(ctx, starters, db); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Load(ctx, nil, allTools(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := r.Get("assistant"); !ok || !r.Custom("assistant") || !c.Daily {
+			t.Fatalf("assistant after seeding: %+v %v", c, ok)
+		}
+		convs, err := db.ListConversations(ctx, "assistant", 10)
+		if err != nil || len(convs) != 1 || convs[0].ID != "c1" {
+			t.Fatalf("conversations: %+v %v", convs, err)
+		}
+	})
+
+	t.Run("a database with other characters and nothing installed still gets both", func(t *testing.T) {
+		db := storetest.New(t)
+		spec, _ := json.Marshal(Character{ID: "mara", Name: "Mara", Model: "m", Tools: []string{"web_search", "fetch_url"}})
+		if err := db.AddCharacter(ctx, "mara", spec); err != nil {
+			t.Fatal(err)
+		}
+		if err := SeedStarters(ctx, starters, db); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Load(ctx, nil, allTools(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(r); got != "mara,assistant,dev" {
+			t.Fatalf("custom characters: %s", got)
+		}
+	})
+
+	t.Run("a second run does nothing, so a deleted starter stays deleted", func(t *testing.T) {
+		db := storetest.New(t)
+		if err := SeedStarters(ctx, starters, db); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Load(ctx, nil, allTools(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Remove(ctx, "dev"); err != nil {
+			t.Fatal(err)
+		}
+		if err := SeedStarters(ctx, starters, db); err != nil {
+			t.Fatal(err)
+		}
+		r, err = Load(ctx, nil, allTools(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(r); got != "assistant" {
+			t.Fatalf("after a second run: %s", got)
+		}
+	})
+
+	t.Run("an existing character with a starter's id is left alone", func(t *testing.T) {
+		db := storetest.New(t)
+		spec, _ := json.Marshal(Character{ID: "dev", Name: "Mine", Model: "m", Tools: []string{"web_search", "fetch_url"}})
+		if err := db.AddCharacter(ctx, "dev", spec); err != nil {
+			t.Fatal(err)
+		}
+		if err := SeedStarters(ctx, starters, db); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Load(ctx, nil, allTools(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, _ := r.Get("dev"); c.Name != "Mine" {
+			t.Fatalf("dev was overwritten: %+v", c)
+		}
+	})
 }

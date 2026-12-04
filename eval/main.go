@@ -693,7 +693,7 @@ func systemPrompt(ctx context.Context, db *store.Store, persona string) string {
 var assistantDuties string
 
 func loadAssistantPersona() string {
-	list, err := agents.Marketplace[character.Character]()
+	list, err := agents.Starters[character.Character]()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -703,7 +703,7 @@ func loadAssistantPersona() string {
 			return c.Persona
 		}
 	}
-	fail("agents/marketplace has no assistant")
+	fail("agents/starters has no assistant")
 	return ""
 }
 
