@@ -42,8 +42,8 @@ type Env struct {
 	// runs. Empty for non-coders.
 	TaskProject int64
 	TaskAgent   string
-	// Folder is the project folder a card run may read. Empty means the run
-	// has no folder and the read-only folder tools are not offered.
+	// Folder is the project folder a room or card turn may read. Empty means
+	// no folder, and the read-only folder tools are not offered.
 	Folder string
 	// BoardProject is the project whose board this turn can add cards to; zero
 	// outside a project. CardID is the card the turn is working, zero in a room.

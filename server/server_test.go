@@ -669,3 +669,67 @@ func (m *memStore) OpenProjectTask(_ context.Context, _ int64, _ string) (store.
 func (m *memStore) ClaimNewCodeTasks(_ context.Context, _ int64) ([]store.CodeTask, error) {
 	return nil, nil
 }
+
+// A reply doesn't belong to the page that asked for it: leaving ends only the
+// stream, the reopened page sees it running, and Stop is what ends it.
+func TestChatTurnOutlivesItsPage(t *testing.T) {
+	started := make(chan struct{}, 2)
+	s, _, _ := testServer(
+		llm.FakeStep{Text: "late reply", Delay: 100 * time.Millisecond, Started: started},
+		llm.FakeStep{Block: true, Started: started},
+	)
+	h := s.handler()
+	id := createConversation(t, h, "ria")
+
+	running := func() bool {
+		var got struct {
+			Messages []struct{ Content string } `json:"messages"`
+			Running  bool                       `json:"running"`
+		}
+		w := doJSON(t, h, "GET", "/api/conversations/"+id+"/messages", "")
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Running
+	}
+	// leave posts a message and walks away once the model has started.
+	leave := func(content string) {
+		ctx, cancel := context.WithCancel(context.Background())
+		r := httptest.NewRequest("POST", "/api/conversations/"+id+"/messages", strings.NewReader(`{"content":"`+content+`"}`)).WithContext(ctx)
+		served := make(chan struct{})
+		go func() {
+			h.ServeHTTP(httptest.NewRecorder(), r)
+			close(served)
+		}()
+		<-started
+		cancel()
+		<-served
+	}
+	waitIdle := func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for running() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	leave("hi")
+	if !running() {
+		t.Fatal("the reply stopped when the page left")
+	}
+	waitIdle()
+	w := doJSON(t, h, "GET", "/api/conversations/"+id+"/messages", "")
+	if !strings.Contains(w.Body.String(), "late reply") {
+		t.Fatalf("the reply was not stored: %s", w.Body)
+	}
+
+	leave("again")
+	if w := doJSON(t, h, "POST", "/api/conversations/"+id+"/messages", `{"content":"third"}`); w.Code != http.StatusConflict {
+		t.Fatalf("a send while replying: %d %s", w.Code, w.Body)
+	}
+	if w := doJSON(t, h, "POST", "/api/conversations/"+id+"/stop", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("stop: %d %s", w.Code, w.Body)
+	}
+	if running() {
+		t.Fatal("still running after Stop returned")
+	}
+}

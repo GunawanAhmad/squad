@@ -36,6 +36,10 @@ const logEl = ref<HTMLElement | null>(null);
 const sheet = ref<InstanceType<typeof CharacterSheet>>();
 const panel = ref<InstanceType<typeof TodayPanel>>();
 let controller: AbortController | null = null;
+let follow = 0;
+// A reply sent before the page was left runs on without this page's stream.
+const following = ref(false);
+const working = computed(() => busy.value || following.value);
 
 // Daily loop state (assistant only). Trigger messages never reach the UI.
 const lastId = ref(0);
@@ -109,7 +113,8 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
   if (isAssistant) daily.viewing = false;
-  controller?.abort(); // leaving mid-reply ends the stream
+  controller?.abort(); // leaving ends the stream; the reply runs on
+  clearTimeout(follow);
 });
 
 // The assistant's thread follows the global poll: a new day, a check-in.
@@ -186,6 +191,7 @@ async function openConversation() {
 
 async function newConversation() {
   const conv = await api<Conversation>('/api/conversations', { method: 'POST', body: JSON.stringify({ characterId: id }) });
+  followTurn(conv.id, false);
   messages.value = [];
   lastId.value = 0;
   threadStarted.value = '';
@@ -215,10 +221,27 @@ async function loadMessages(cid: string): Promise<boolean> {
   const res = await fetch(`/api/conversations/${cid}/messages?limit=1000`);
   if (res.status === 404) return false;
   if (!res.ok) throw new Error(await res.text());
-  const data = (await res.json()) as { messages: StoredMessage[] };
+  const data = (await res.json()) as { messages: StoredMessage[]; running?: boolean };
   messages.value = toUI(data.messages);
   lastId.value = maxId(data.messages);
+  followTurn(cid, !!data.running);
   return true;
+}
+
+// followTurn polls a reply running without this page's stream until it ends,
+// then shows what it wrote. Opening another thread replaces the poll.
+function followTurn(cid: string, running: boolean) {
+  clearTimeout(follow);
+  if (following.value && !running && isAssistant) void panel.value?.refresh();
+  following.value = running;
+  if (!running) return;
+  follow = window.setTimeout(async () => {
+    try {
+      if (!await loadMessages(cid)) followTurn(cid, false);
+    } catch {
+      followTurn(cid, true); // the app restarting: try again
+    }
+  }, 2000);
 }
 
 function maxId(stored: StoredMessage[]): number {
@@ -311,9 +334,10 @@ async function syncMessages() {
 }
 
 async function openConversationByID(cid: string) {
-  const res = await api<{ messages: StoredMessage[] }>(`/api/conversations/${cid}/messages?limit=1000`);
+  const res = await api<{ messages: StoredMessage[]; running?: boolean }>(`/api/conversations/${cid}/messages?limit=1000`);
   messages.value = toUI(res.messages);
   lastId.value = maxId(res.messages);
+  followTurn(cid, !!res.running);
   useConversation(cid);
   void nextTick(toBottom);
 }
@@ -358,14 +382,21 @@ function onEnter(e: KeyboardEvent) {
   void send();
 }
 
-function stop() {
+async function stop() {
   controller?.abort();
+  const cid = conversationId.value;
+  try {
+    await api<void>(`/api/conversations/${cid}/stop`, { method: 'POST' });
+    if (following.value) await loadMessages(cid);
+  } catch (err) {
+    errorToast(err);
+  }
 }
 
 // retry drops the failed turn (its bubble and the error) and sends it again.
 function retry(i: number) {
   const text = messages.value[i]?.retry;
-  if (!text || busy.value) return;
+  if (!text || working.value) return;
   const before = messages.value[i - 1];
   const dropUser = before?.role === 'user' && before.content === text;
   messages.value.splice(dropUser ? i - 1 : i, dropUser ? 2 : 1);
@@ -374,7 +405,7 @@ function retry(i: number) {
 
 async function send(again?: string) {
   const text = (again ?? input.value).trim();
-  if (!text || busy.value || !canSend.value) return;
+  if (!text || working.value || !canSend.value) return;
   if (again === undefined) {
     input.value = '';
     if (inputEl.value) inputEl.value.style.height = '';
@@ -504,7 +535,7 @@ async function send(again?: string) {
         ref="logEl"
         role="log"
         aria-label="Conversation"
-        :aria-busy="busy"
+        :aria-busy="working"
         @scroll="onScroll"
       >
         <div
@@ -571,7 +602,7 @@ async function send(again?: string) {
           @keydown.enter="onEnter"
         />
         <AppButton
-          v-if="busy"
+          v-if="working"
           type="button"
           class="icon"
           aria-label="Stop the reply"

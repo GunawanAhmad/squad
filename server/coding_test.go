@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +208,24 @@ func TestProjectChatOffersCreateCardNotStartTask(t *testing.T) {
 	}
 	if tasks, err := db.OpenCodeTasks(ctx); err != nil || len(tasks) != 0 {
 		t.Fatalf("a task row exists: %+v, %v", tasks, err)
+	}
+}
+
+// Every project member, coder or not, can read the project's folder from its
+// room.
+func TestProjectRoomMembersCanReadTheFolder(t *testing.T) {
+	s, db, fake := projectServer(t, &fakeCoder{}, llm.FakeStep{Text: "Looking."})
+	p, err := db.CreateProject(context.Background(), store.Project{Name: "Shop", Path: t.TempDir()}, []string{"dev", "ria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := doJSON(t, s.handler(), "POST", "/api/rooms/"+p.RoomID+"/messages", `{"content":"@Ria which app is this?"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("post: %d %s", w.Code, w.Body)
+	}
+	names := toolNames(t, fake.Requests(), 0)
+	if !slices.Contains(names, "list_files") || !slices.Contains(names, "read_file") {
+		t.Fatalf("a non-coder member lacks the folder tools: %v", names)
 	}
 }
 

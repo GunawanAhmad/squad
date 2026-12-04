@@ -14,7 +14,7 @@ import (
 )
 
 func TestMentions(t *testing.T) {
-	m := []Member{{ID: "socrates", Name: "Socrates"}, {ID: "ria", Name: "Ria"}, {ID: "assistant", Name: "Assistant"}}
+	m := []Member{{ID: "socrates", Name: "Socrates"}, {ID: "ria", Name: "Ria"}, {ID: "assistant", Name: "Assistant"}, {ID: "mo", Name: "Marguerite Okafor"}, {ID: "rianna", Name: "Rianna"}}
 	cases := []struct {
 		name, text, current string
 		want                []string
@@ -28,6 +28,9 @@ func TestMentions(t *testing.T) {
 		{"several, in order", "@socrates, can you say hi to @ria", "", []string{"socrates", "ria"}},
 		{"deduped", "@Ria @Assistant @ria", "", []string{"ria", "assistant"}},
 		{"email is not a mention", "mail ria@x.com", "", nil},
+		{"name with a space", "hie @Marguerite Okafor", "", []string{"mo"}},
+		{"first name only is not a mention", "@Marguerite hi", "", nil},
+		{"longest match wins", "@Rianna and @Ria", "", []string{"rianna", "ria"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

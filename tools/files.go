@@ -14,8 +14,8 @@ import (
 // maxFileRead is what a reviewer can pull from one file.
 const maxFileRead = 200 * 1024
 
-// listFilesTool lists one level of the project folder. A card run gets it only
-// when the project has a folder; it never leaves that folder.
+// listFilesTool lists one level of the project folder. A project turn gets it
+// only when the project has a folder; it never leaves that folder.
 func listFilesTool() *Tool {
 	return &Tool{
 		Name:        "list_files",

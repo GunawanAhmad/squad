@@ -168,8 +168,8 @@ type TurnRequest struct {
 	Board        string
 	BoardProject int64
 	CardID       int64
-	// Folder is the project folder a card run may read. Empty means no folder
-	// tools; a 1:1 or a coding task never gets them.
+	// Folder is the project folder this turn may read (a project room or card
+	// run). Empty means no folder tools; a 1:1 or a coding task never gets them.
 	Folder string
 }
 
@@ -290,10 +290,12 @@ func (r *Runner) Turn(ctx context.Context, req TurnRequest, emit func(Event)) (R
 		// not list it, and can read the project folder when there is one.
 		toolNames = withTool(toolNames, "web_search")
 		toolNames = withTool(toolNames, "fetch_url")
-		if req.Folder != "" {
-			toolNames = withTool(toolNames, "list_files")
-			toolNames = withTool(toolNames, "read_file")
-		}
+	}
+	// Every project member can read the project's folder: in its room and on
+	// its cards. A 1:1 never does, even if handed a folder.
+	if room && req.Folder != "" {
+		toolNames = withTool(toolNames, "list_files")
+		toolNames = withTool(toolNames, "read_file")
 	}
 	now := r.now()
 	set := r.settingsFor(ctx)

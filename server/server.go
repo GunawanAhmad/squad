@@ -66,6 +66,7 @@ type Server struct {
 	coding    Coder                                                   // coding tasks; nil when no coder can work
 	board     *board.Engine                                           // the project boards; nil in tests that do not use them
 	cardDiff  func(ctx context.Context, cardID int64) (string, error) // latest coding diff for a reviewer
+	turns     liveTurns                                               // chat and room turns running now
 }
 
 // Coder runs coding tasks: a task thread's messages go to its open task.
@@ -142,11 +143,13 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/conversations/import", s.handleImportConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.handleMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.handlePostMessage)
+	mux.HandleFunc("POST /api/conversations/{id}/stop", s.handleStopConversation)
 
 	mux.HandleFunc("POST /api/rooms", s.handleCreateRoom)
 	mux.HandleFunc("GET /api/rooms", s.handleListRooms)
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.handleRoomMessages)
 	mux.HandleFunc("POST /api/rooms/{id}/messages", s.handlePostRoomMessage)
+	mux.HandleFunc("POST /api/rooms/{id}/stop", s.handleStopRoom)
 	mux.HandleFunc("POST /api/rooms/{id}/members", s.handleAddRoomMember)
 	mux.HandleFunc("DELETE /api/rooms/{id}/members/{cid}", s.handleRemoveRoomMember)
 	mux.HandleFunc("POST /api/rooms/{id}/sessions", s.handleNewRoomSession)
@@ -295,7 +298,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	for _, m := range msgs {
 		out = append(out, messageJSON(m))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": out})
+	writeJSON(w, http.StatusOK, map[string]any{"messages": out, "running": s.turns.running("conv:" + id)})
 }
 
 type postMessageRequest struct {
@@ -375,22 +378,25 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.runner.Turn(r.Context(), runner.TurnRequest{
-		ConversationID: conv.ID,
-		Character:      char,
-		Input:          req.Content,
-		Model:          model,
-	}, stream.event)
-	if err != nil {
-		if r.Context().Err() == nil {
-			log.Printf("chat %s: %v", conv.ID, err)
-			stream.send(runner.Event{Type: "error", Message: err.Error()})
-		}
+	lt, ok := s.turns.start("conv:"+conv.ID, r)
+	if !ok {
+		http.Error(w, "Still replying. Stop it or wait for it to finish.", http.StatusConflict)
 		return
 	}
-	stream.send(map[string]any{
-		"type": "done", "runId": res.RunID,
-		"userMessageId": res.UserMessageID, "assistantMessageId": res.AssistantMessageID,
+	s.detachedTurn(r, stream, lt, func(ctx context.Context, emit func(runner.Event)) (any, error) {
+		res, err := s.runner.Turn(ctx, runner.TurnRequest{
+			ConversationID: conv.ID,
+			Character:      char,
+			Input:          req.Content,
+			Model:          model,
+		}, emit)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"type": "done", "runId": res.RunID,
+			"userMessageId": res.UserMessageID, "assistantMessageId": res.AssistantMessageID,
+		}, nil
 	})
 }
 

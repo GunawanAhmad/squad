@@ -35,12 +35,16 @@ type RoomRequest struct {
 	// and members. Both are zero/empty outside a project room.
 	BoardProject int64
 	Board        string
+	// Folder is the project's folder, readable by every member. Empty outside
+	// a project or when the project has none.
+	Folder string
 }
 
 // Mentions lists the @mentioned members other than current, in order of first
 // mention, without repeats. A mention is "@" followed by the member's whole id
-// or name, case-insensitive; an email's local part is not a mention. A
-// self-mention is skipped, so "thanks @Ria" from Ria hands nothing on.
+// or name (spaces included, as the picker inserts "@Marguerite Okafor"),
+// case-insensitive, longest match first; an email's local part is not a
+// mention. A self-mention is skipped, so "thanks @Ria" from Ria hands nothing on.
 func Mentions(text string, members []Member, current string) []string {
 	var out []string
 	for i := 0; i < len(text); i++ {
@@ -50,21 +54,21 @@ func Mentions(text string, members []Member, current string) []string {
 		if i > 0 && isWordByte(text[i-1]) {
 			continue // someone@example.com is not a mention
 		}
-		j := i + 1
-		for j < len(text) && isWordByte(text[j]) {
-			j++
-		}
-		token := strings.ToLower(text[i+1 : j])
-		if token == "" {
-			continue
-		}
+		rest, best, bestLen := text[i+1:], "", 0
 		for _, m := range members {
-			if strings.ToLower(m.ID) != token && strings.ToLower(m.Name) != token {
-				continue
+			for _, key := range []string{m.ID, m.Name} {
+				n := len(key)
+				if n <= bestLen || n > len(rest) || !strings.EqualFold(rest[:n], key) {
+					continue
+				}
+				if n < len(rest) && isWordByte(rest[n]) {
+					continue // @Ria does not match inside @Rianna
+				}
+				best, bestLen = m.ID, n
 			}
-			if m.ID != current && !slices.Contains(out, m.ID) {
-				out = append(out, m.ID)
-			}
+		}
+		if best != "" && best != current && !slices.Contains(out, best) {
+			out = append(out, best)
 		}
 	}
 	return out
@@ -174,6 +178,7 @@ func (r *Runner) RoomTurn(ctx context.Context, req RoomRequest, emit func(Event)
 			Kind:           "room",
 			Board:          req.Board,
 			BoardProject:   req.BoardProject,
+			Folder:         req.Folder,
 		}
 		if member.Project != "" {
 			turnReq.Project = member.Project

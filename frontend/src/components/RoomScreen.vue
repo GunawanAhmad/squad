@@ -23,6 +23,10 @@ const inputEl = ref<HTMLTextAreaElement | null>(null);
 const logEl = ref<HTMLElement | null>(null);
 const sheet = ref<InstanceType<typeof RoomSheet>>();
 let controller: AbortController | null = null;
+let follow = 0;
+// A reply sent before the page was left runs on without this page's stream.
+const following = ref(false);
+const working = computed(() => busy.value || following.value);
 
 const { unseen, onScroll, toBottom } = useStickyScroll(logEl, messages);
 
@@ -65,13 +69,39 @@ const nextUp = computed(() => {
   return who ? [who.name] : [];
 });
 
-async function load() {
+async function load(scroll = true) {
   const q = viewing.value === null ? '' : `?session=${viewing.value}`;
-  const res = await api<{ messages: StoredMessage[] }>(`/api/rooms/${props.room.id}/messages${q}`);
+  const res = await api<{ messages: StoredMessage[]; running?: boolean }>(`/api/rooms/${props.room.id}/messages${q}`);
   messages.value = res.messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content, speaker: m.speaker, at: m.createdAt }));
-  void nextTick(toBottom);
+  if (scroll) void nextTick(toBottom);
+  followTurn(!!res.running);
+}
+
+// followTurn polls a reply running without this page's stream until it ends;
+// each poll shows what the room has said so far.
+function followTurn(running: boolean) {
+  clearTimeout(follow);
+  following.value = running && viewing.value === null;
+  if (!following.value) return;
+  follow = window.setTimeout(async () => {
+    try {
+      await load(false);
+    } catch {
+      followTurn(true); // the app restarting: try again
+    }
+  }, 2000);
+}
+
+async function stop() {
+  controller?.abort();
+  try {
+    await api<void>(`/api/rooms/${props.room.id}/stop`, { method: 'POST' });
+    if (following.value) await load();
+  } catch (err) {
+    errorToast(err);
+  }
 }
 
 onMounted(async () => {
@@ -84,7 +114,10 @@ onMounted(async () => {
     void nextTick(() => inputEl.value?.focus());
   }
 });
-onUnmounted(() => controller?.abort());
+onUnmounted(() => {
+  controller?.abort(); // the reply runs on; reopening the room follows it
+  clearTimeout(follow);
+});
 
 // The project screen keeps this chat mounted while Board is showing. Its first
 // scroll and focus happen while hidden, so repeat them when the tab comes back.
@@ -168,7 +201,7 @@ function onKeydown(e: KeyboardEvent) {
 
 function retry(i: number) {
   const text = messages.value[i]?.retry;
-  if (!text || busy.value) return;
+  if (!text || working.value) return;
   const before = messages.value[i - 1];
   const dropUser = before?.role === 'user' && before.content === text;
   messages.value.splice(dropUser ? i - 1 : i, dropUser ? 2 : 1);
@@ -177,7 +210,7 @@ function retry(i: number) {
 
 async function send(again?: string) {
   const text = (again ?? input.value).trim();
-  if (!text || busy.value || !canSend.value) return;
+  if (!text || working.value || !canSend.value) return;
   if (again === undefined) {
     input.value = '';
     if (inputEl.value) inputEl.value.style.height = '';
@@ -245,7 +278,10 @@ async function newSession() {
   if (!ok) return;
   controller?.abort();
   busy.value = false;
+  followTurn(false);
   try {
+    // The old session's reply would hold the room: end it first.
+    await api<void>(`/api/rooms/${props.room.id}/stop`, { method: 'POST' });
     const room = await api<Room>(`/api/rooms/${props.room.id}/sessions`, { method: 'POST' });
     emit('updated', room);
     viewing.value = null;
@@ -305,7 +341,7 @@ async function newSession() {
         ref="logEl"
         role="log"
         aria-label="Room conversation"
-        :aria-busy="busy"
+        :aria-busy="working"
         @scroll="onScroll"
       >
         <div
@@ -340,7 +376,7 @@ async function newSession() {
       </button>
 
       <p
-        v-if="canSend && nextUp.length && !busy"
+        v-if="canSend && nextUp.length && !working"
         class="next-up"
         aria-live="polite"
       >
@@ -390,12 +426,12 @@ async function newSession() {
           @blur="mention = null"
         />
         <AppButton
-          v-if="busy"
+          v-if="working"
           type="button"
           class="icon"
           aria-label="Stop the replies"
           title="Stop"
-          @click="controller?.abort()"
+          @click="stop"
         >
           <AppIcon name="stop" />
         </AppButton>

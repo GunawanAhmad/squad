@@ -111,7 +111,7 @@ func (s *Server) handleRoomMessages(w http.ResponseWriter, r *http.Request) {
 	for _, m := range msgs {
 		out = append(out, messageJSON(m))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": out})
+	writeJSON(w, http.StatusOK, map[string]any{"messages": out, "running": s.turns.running("room:" + room.ID)})
 }
 
 // handleNewRoomSession starts the room over with empty copies. Old sessions
@@ -249,6 +249,7 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		// The board is the workflow: every member gets it, so any of them can
 		// create a card. start_task is deliberately not offered here.
 		roomReq.BoardProject = project.ID
+		roomReq.Folder = project.Path
 		if s.board != nil {
 			text, err := s.board.Prompt(r.Context(), project.ID)
 			if err != nil {
@@ -259,29 +260,31 @@ func (s *Server) handlePostRoomMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stream := newStream(w)
-	err := s.runner.RoomTurn(r.Context(), roomReq, stream.event)
-	// Cards the model created are committed even if the turn was cut off or a
-	// later model call failed. Start the board work on a context that does not
-	// die with the browser; a card must not sit idle because the user switched
-	// to Board while the chat was still replying.
-	if project != nil {
-		after := context.WithoutCancel(r.Context())
-		s.startNewTasks(after, *project, chars)
-		if s.board != nil {
-			if err := s.board.ReconcileProject(after, project.ID); err != nil {
-				log.Printf("project %d: board: %v", project.ID, err)
-			}
-		}
-	}
-	if err != nil {
-		if r.Context().Err() == nil {
-			log.Printf("room %s: %v", room.ID, err)
-			stream.send(runner.Event{Type: "error", Message: err.Error()})
-		}
+	lt, ok := s.turns.start("room:"+room.ID, r)
+	if !ok {
+		http.Error(w, "Still replying. Stop it or wait for it to finish.", http.StatusConflict)
 		return
 	}
-	stream.send(map[string]any{"type": "done"})
+	stream := newStream(w)
+	s.detachedTurn(r, stream, lt, func(ctx context.Context, emit func(runner.Event)) (any, error) {
+		err := s.runner.RoomTurn(ctx, roomReq, emit)
+		// Cards the model created are committed even if the turn was stopped
+		// or a later model call failed. Start the board work on a context Stop
+		// doesn't cancel: a card must not sit idle because the chat was stopped.
+		if project != nil {
+			after := context.WithoutCancel(ctx)
+			s.startNewTasks(after, *project, chars)
+			if s.board != nil {
+				if err := s.board.ReconcileProject(after, project.ID); err != nil {
+					log.Printf("project %d: board: %v", project.ID, err)
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"type": "done"}, nil
+	})
 }
 
 // handleAddRoomMember invites a character into a social room.
