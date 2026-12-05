@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"squad/daily"
 	"strings"
 	"testing"
@@ -44,10 +45,11 @@ func characterServer(t *testing.T, steps ...llm.FakeStep) (*Server, *[]character
 func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	s, _ := characterServer(t, llm.FakeStep{Text: "```json\n" + `{"name":" Mara ","tagline":"Sails.","persona":"You are Mara.",
 		"job":{"title":"  ","description":"Runs the ship."},
+		"abilities":["memory","day","flying","web"],
 		"accentColor":"red","stats":[{"label":"Grit","value":14},{"label":"Discretion","value":2}],
 		"discretion":12,
 		"avatar":{"hair":"variant12","eyes":"red\"/><x>","tail":"long"}}` + "\n```"})
-	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"an old sea captain","tools":["web_search","fetch_url"]}`)
+	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"an old sea captain"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("draft: %d %s", w.Code, w.Body)
 	}
@@ -64,28 +66,21 @@ func TestDraftCharacterClampsModelOutput(t *testing.T) {
 	if len(d.Avatar) != 1 || d.Avatar["hair"] != "variant12" {
 		t.Fatalf("avatar: only known parts with plain values survive: %+v", d.Avatar)
 	}
-	if strings.Join(d.Tools, ",") != "web_search,fetch_url" || d.Model != "opencode-go/fast" {
-		t.Fatalf("tools come from the request, the model from the catalog: %v %q", d.Tools, d.Model)
+	// The assistant keeps the day, so day is dropped; unknown abilities too.
+	if strings.Join(d.Tools, ",") != strings.Join(append(slices.Clone(character.WebTools), character.MemoryTools...), ",") || d.Model != "opencode-go/fast" {
+		t.Fatalf("tools come from the chosen abilities, the model from the catalog: %v %q", d.Tools, d.Model)
 	}
 }
 
 func TestDraftCharacterKeepsGeneratedJob(t *testing.T) {
 	s, _ := characterServer(t, llm.FakeStep{Text: `{"name":"Sarah","persona":"You are Sarah.","job":{"title":" Personal assistant ","description":"Keeps the user's day in order."}}`})
-	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"sarah, my personal assistant","tools":[]}`)
+	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"sarah, my personal assistant"}`)
 	var d charDraft
 	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("draft: %d %s", w.Code, w.Body)
 	}
 	if d.Job != (character.Job{Title: "Personal assistant", Description: "Keeps the user's day in order."}) {
 		t.Fatalf("job: %+v", d.Job)
-	}
-}
-
-func TestDraftCharacterRefusesDailyTools(t *testing.T) {
-	s, _ := characterServer(t)
-	w := doJSON(t, s.handler(), "POST", "/api/characters/draft", `{"description":"x","tools":["plan_tasks"]}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status %d %s", w.Code, w.Body)
 	}
 }
 

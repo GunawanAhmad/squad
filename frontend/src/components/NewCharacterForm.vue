@@ -33,8 +33,6 @@ const ABILITIES = [
       'remind_me', 'list_reminders', 'cancel_reminder', 'skip_checkin', 'undo', 'get_overview', 'get_summary'],
   },
 ] as const;
-// The generate button drafts with web and memory only; the abilities tab adds the rest.
-const ALL_TOOLS = ABILITIES.slice(0, 2).flatMap((a) => a.tools);
 const NO_JOB = { title: '', description: '' };
 type Ability = (typeof ABILITIES)[number];
 
@@ -110,11 +108,11 @@ async function run(fn: () => Promise<void>) {
   }
 }
 
-// Drafted with every tool: the abilities tab narrows them.
+// The model picks the abilities that suit the job; the abilities tab changes them.
 const generate = () => run(async () => {
   const d = await api<CharacterDraft>('/api/characters/draft', {
     method: 'POST',
-    body: JSON.stringify({ description: description.value.trim(), tools: ALL_TOOLS }),
+    body: JSON.stringify({ description: description.value.trim() }),
   });
   draft.value = { ...d, job: d.job ?? { ...NO_JOB }, avatar: randomAvatar() }; // the model can't see the parts; the user picks from pictures
   tab.value = 'profile';
